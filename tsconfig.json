@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "strict": true,
+    "noEmitOnError": true,
+    "rootDir": "static/js",
+    "outDir": "static/dist"
+  },
+  "include": ["static/js/**/*.ts"]
+}

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html data-theme="dark" lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartDash · 硬盘健康监控</title>
+<link href="https://cdn.jsdelivr.net/npm/daisyui@4/dist/full.min.css" rel="stylesheet">
+<link rel="stylesheet" href="/static/css/style.css">
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+<body>
+<div class="bg-grid"></div>
+<div class="page">
+
+<header class="hdr fade-in">
+  <div class="hdr-left">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm0 8a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zm8-8a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zm0 8a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
+    </div>
+    <div>
+      <h1><span class="gradient">SmartDash</span></h1>
+      <p>硬盘 SMART 健康监控 · Go 全栈</p>
+    </div>
+  </div>
+  <div class="hdr-right">
+    <div class="status-pill">
+      <div class="pulse-dot"></div>
+      <span class="text-xs text-slate-400">LIVE</span>
+      <span id="uptime" class="text-xs font-mono text-indigo-400">--</span>
+    </div>
+    <span id="disk-count" class="stat-tag">0 disks</span>
+  </div>
+</header>
+
+<section id="disk-grid" class="grid">
+  <div class="glass round-2xl p-8 flex items-center justify-center col-span-full">
+    <div class="flex flex-col items-center gap-3">
+      <div class="loading-spin"></div>
+      <span class="text-sm text-slate-500">正在读取磁盘 SMART 数据...</span>
+    </div>
+  </div>
+</section>
+
+<footer class="text-center mt-4 mb-3 fade-in">
+  <p class="text-xs text-slate-600">
+    <span class="gradient font-medium">SmartDash</span>
+    · 事件驱动 · 一切皆函数 · Go 全栈 · HTMX + daisyUI
+    · <span id="footer-time" class="font-mono"></span>
+  </p>
+</footer>
+
+</div>
+<script src="/static/dist/app.js"></script>
+</body>
+</html>

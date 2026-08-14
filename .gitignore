@@ -1,0 +1,5 @@
+smartdash
+dist/
+node_modules/
+*.log
+browser*.mjs
