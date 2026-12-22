@@ -144,7 +144,8 @@ pi 的 grep 工具**搜索进程本身没有 Operations seam**（`GrepOperations
 - [x] **Windows/PowerShell 数据面后端**：`powershell -EncodedCommand` + .NET API 实现 read/write/edit/ls；自动探测 Windows 或 `PI_REMOTE_EXEC_BACKEND=powershell` 强制；脚本经 ssh→pwsh 7.7.1 跑通全部 62 项检查（真机 Windows 待验收）
 - [x] **grep 远端化**（execute 覆盖，保持元数据零漂移）：远端 `rg --json` + pi 同款解析/格式化；POSIX（流式 + 提前 kill）与 PowerShell（`& rg @a`）双后端均可用；文件检查 53 项 + 扩展检查 64 项双后端全绿
 - [ ] **M3** 真机 Windows 验收、`codemode`、持久 helper 协议
-- [ ] 真机 B 验收：agent 在 pi 里敲命令，确认落在 B 的 CPU
+- [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三次工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
+- [ ] 真机 B 验收：物理第二台机器（当前用容器/本机 sshd 代 B）
 
 ## 开发
 
@@ -154,7 +155,12 @@ npm run typecheck    # tsc --noEmit
 npm run smoke        # bash 工具远端冒烟测试（默认打 localhost）
 npm run smoke:file   # read/write/edit/ls/find/grep 端到端冒烟（走 pi 真实工具定义）
 npm run smoke:ext    # 扩展注册 + 零感知元数据一致性检查 + 端到端执行
+npm run smoke:e2e -- root@localhost 2222   # 真实 pi 进程（--print + mock LLM）端到端：bash/write/read 落到 B
 ```
+
+`test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的
+tool call 调 `bash` / `write` / `read`，断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验
+B 上的文件确实被写入。
 
 参考 [agentline](https://github.com/mybilibili-project/agentline) 验证过的「工具执行位置与会话位置解耦」路线，把方向反过来：**本地大脑 + 远端手脚**。
 
