@@ -12,6 +12,7 @@ import {
 	createBashToolDefinition,
 	createEditToolDefinition,
 	createFindToolDefinition,
+	createGrepToolDefinition,
 	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
@@ -68,6 +69,7 @@ const locals: Record<string, any> = {
 	edit: createEditToolDefinition(cwd),
 	ls: createLsToolDefinition(cwd),
 	find: createFindToolDefinition(cwd),
+	grep: createGrepToolDefinition(cwd),
 };
 
 console.log("=== registered names & metadata parity ===");
@@ -102,6 +104,14 @@ for (const field of ["name", "label", "description", "promptSnippet", "promptGui
 	expect(JSON.stringify(findDef[field]) === JSON.stringify(locals.find[field]), `find.${field} identical to built-in`);
 }
 expect(JSON.stringify(findDef.parameters) === JSON.stringify(locals.find.parameters), "find.parameters schema identical");
+const grepDef = registered.get("grep")?.definition;
+expect(Boolean(grepDef), "grep registered (opt-in)");
+expect(grepDef.defaultActive === false, "grep defaultActive=false so the agent's visible toolset is unchanged");
+for (const field of ["name", "label", "description", "promptSnippet", "promptGuidelines"]) {
+	expect(JSON.stringify(grepDef[field]) === JSON.stringify(locals.grep[field]), `grep.${field} identical to built-in`);
+}
+expect(JSON.stringify(grepDef.parameters) === JSON.stringify(locals.grep.parameters), "grep.parameters schema identical");
+expect(typeof grepDef.renderCall === "function" && typeof grepDef.renderResult === "function", "grep renderers present");
 expect(events.includes("session_start"), "session_start handler registered");
 
 console.log("=== end-to-end through the registered remote tools ===");

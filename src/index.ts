@@ -10,8 +10,8 @@
  *  - Registering under the same name replaces the built-in tool wholesale (pi merges extension
  *    tools over base tools by name in the tool registry and prompt metadata).
  *
- * Scope: bash + read + write + edit + ls/find (opt-in). grep runs local ripgrep in pi and has
- * no remote seam in its operations (see README).
+ * Scope: bash + read + write + edit + ls/find/grep (opt-in for the last three). grep overrides
+ * execute() (as pi documents) to run remote ripgrep; it needs `rg` on the remote host.
  *
  * Config (env):
  *   PI_REMOTE_EXEC_HOST        ssh destination, e.g. "user@host" or an ssh config alias (required)
@@ -38,6 +38,7 @@ import {
 	createRemoteReadOperations,
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
+import { createRemoteGrepDefinition } from "./remote-grep.ts";
 import { createRemoteBashOperations, type RemoteExecConfig } from "./remote-ops.ts";
 
 function loadConfig(): RemoteExecConfig | null {
@@ -104,11 +105,14 @@ export default function (pi: ExtensionAPI) {
 			...createFindToolDefinition(process.cwd(), { operations: createRemoteFindOperations(config) }),
 			defaultActive: false,
 		});
+		// grep has no seam for the search itself (pi docs: override execute()). We keep pi's
+		// definition metadata and only replace execute() to run rg on the remote. Opt-in like ls/find.
+		pi.registerTool(createRemoteGrepDefinition(config, process.cwd()));
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (config) {
-			ctx.ui.notify(`pi-remote-exec: bash/read/write/edit/ls/find → ${config.host}`, "info");
+			ctx.ui.notify(`pi-remote-exec: bash/read/write/edit/ls/find/grep → ${config.host}`, "info");
 		} else {
 			ctx.ui.notify("pi-remote-exec: PI_REMOTE_EXEC_HOST not set — tools stay local.", "warning");
 		}

@@ -9,29 +9,40 @@
  * Uses a pathMap ("/pi-work" -> "<remote-tmp>/pi-work") to verify A-side paths are translated to B.
  */
 // Import .ts sources directly: Node's type stripping does not rewrite `.js` specifiers (pi's loader does).
-import {
+// Set pi's managed-tool dir to an empty temp dir BEFORE importing pi modules: pi's tools-manager
+// computes TOOLS_DIR at module load, and the local grep parity check must resolve rg from PATH
+// (the user's ~/.pi/agent/bin/rg on some machines lacks the executable bit).
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+process.env.PI_CODING_AGENT_DIR ??= mkdtempSync(join(tmpdir(), "pire-agent-"));
+
+const {
 	createEditToolDefinition,
 	createFindToolDefinition,
+	createGrepToolDefinition,
 	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
-} from "@earendil-works/pi-coding-agent";
-import { matchGlob } from "../src/glob.ts";
-import {
+} = await import("@earendil-works/pi-coding-agent");
+const { matchGlob } = await import("../src/glob.ts");
+const { createRemoteGrepDefinition } = await import("../src/remote-grep.ts");
+const {
 	createRemoteEditOperations,
 	createRemoteFindOperations,
 	createRemoteLsOperations,
 	createRemoteReadOperations,
 	createRemoteWriteOperations,
-} from "../src/remote-file-ops.ts";
-import {
+} = await import("../src/remote-file-ops.ts");
+const {
 	createRemoteBashOperations,
 	mapPath,
 	probeCapabilities,
 	quote,
 	runRemote,
-	type RemoteExecConfig,
-} from "../src/remote-ops.ts";
+} = await import("../src/remote-ops.ts");
+type RemoteExecConfig = import("../src/remote-ops.ts").RemoteExecConfig;
 
 const host = process.argv[2] ?? "localhost";
 const port = process.argv[3];
@@ -61,6 +72,9 @@ const writeTool = createWriteToolDefinition("/pi-work", { operations: createRemo
 const editTool = createEditToolDefinition("/pi-work", { operations: createRemoteEditOperations(config) });
 const lsTool = createLsToolDefinition("/pi-work", { operations: createRemoteLsOperations(config) });
 const findTool = createFindToolDefinition("/pi-work", { operations: createRemoteFindOperations(config) });
+const remoteGrep = createRemoteGrepDefinition(config, "/pi-work");
+// Local grep for parity comparison against the same tree (ctx cwd is the real local path).
+const localGrep = createGrepToolDefinition("/tmp/pi-work");
 const bashOps = createRemoteBashOperations(config);
 
 let passed = 0;
@@ -199,6 +213,65 @@ async function main() {
 	expect(textOf(f6).includes("1 results limit reached"), "find limit notice", textOf(f6));
 	const f7 = await findTool.execute("f7", { pattern: "*", path: "nope-dir" }, undefined, undefined, ctx).catch((e) => e);
 	expect(String(f7).includes("Path not found"), "find missing path errors", String(f7));
+
+	console.log(`\n=== grep (remote execute override, rg on remote) ===`);
+	await bashOps.exec(
+		"printf 'needle one\\nfoo\\nneedle two\\n' > src/a.ts && " +
+			"printf 'needle three\\nNEEDLE upper\\n' > src/nested/b.ts && " +
+			"printf 'needle md\\n' > docs/readme.md && " +
+			"printf 'needle ignored\\n' > node_modules/pkg/index.js",
+		"/pi-work",
+		{ onData: () => {} },
+	);
+	const grepQueries: Array<{ p: any; r: any; args: any }> = [
+		{ args: { pattern: "needle" }, p: remoteGrep, r: localGrep },
+		{ args: { pattern: "needle", literal: true }, p: remoteGrep, r: localGrep },
+		{ args: { pattern: "needle", ignoreCase: true }, p: remoteGrep, r: localGrep },
+		{ args: { pattern: "needle", glob: "*.ts" }, p: remoteGrep, r: localGrep },
+		{ args: { pattern: "needle", context: 1, glob: "*.ts" }, p: remoteGrep, r: localGrep },
+		{ args: { pattern: "needle", path: "docs" }, p: remoteGrep, r: localGrep },
+		{ args: { pattern: "needle", path: "src/a.ts" }, p: remoteGrep, r: localGrep },
+		{ args: { pattern: "zzz-not-found" }, p: remoteGrep, r: localGrep },
+	];
+	const sortedLines = (t: string) =>
+		t
+			.split("\n")
+			.map((l) => l.trim())
+			.filter(Boolean)
+			.sort()
+			.join("\n");
+	if (process.env.PIREMOTE_TEST_BACKEND === "powershell") {
+		// Remote grep is POSIX-only for now: the definition must fail loudly, not silently run locally.
+		const psErr = await remoteGrep.execute("g", { pattern: "needle" }, undefined, undefined, ctx).catch((e) => e);
+		expect(String(psErr).includes("PowerShell backend"), "grep rejects powershell backend loudly", String(psErr));
+	} else {
+		for (const { args, p, r } of grepQueries) {
+			const remoteRes = await p.execute("g", args, undefined, undefined, ctx);
+			const localRes = await r.execute("g", args, undefined, undefined, { cwd: "/tmp/pi-work" } as any);
+			const remoteText = textOf(remoteRes);
+			const localText = textOf(localRes);
+			// ripgrep's parallel traversal order is nondeterministic, so compare as sorted lines.
+			expect(
+				sortedLines(remoteText) === sortedLines(localText) &&
+					JSON.stringify(remoteRes.details) === JSON.stringify(localRes.details),
+				`remote grep matches local grep for ${JSON.stringify(args)}`,
+				`remote=${remoteText} local=${localText}`,
+			);
+		}
+		// With limit the first match is traversal-order dependent (rg parallelism); check structure + details.
+		const limitRes = await remoteGrep.execute("g", { pattern: "needle", limit: 1 }, undefined, undefined, ctx);
+		const limitText = textOf(limitRes);
+		expect(
+			limitText.includes("1 matches limit reached") && limitRes.details?.matchLimitReached === 1,
+			"grep limit notice + details",
+			JSON.stringify(limitRes),
+		);
+
+		const grepMissing = await remoteGrep.execute("g", { pattern: "x", path: "no-such" }, undefined, undefined, ctx).catch(
+			(e) => e,
+		);
+		expect(String(grepMissing).includes("Path not found"), "grep missing path errors", String(grepMissing));
+	}
 
 	console.log(`\n=== glob matcher unit checks ===`);
 	expect(matchGlob("*.ts", "a/b/c.ts") === true, "basename match for pattern without /");
