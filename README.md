@@ -128,6 +128,12 @@ pi 的 grep 工具**搜索进程本身没有 Operations seam**（`GrepOperations
 - **双后端支持**：POSIX 后端把 `rg` 作为 SSH 子进程流式读取、触发 match limit 时立刻 kill；PowerShell 后端用 `-EncodedCommand` 调 `& rg @a`（数组字面量参数，无引号问题），一次性取回输出再按同一套逻辑格式化（结果一致，只是少了提前终止）；两边缺 `rg` 都明确报错 `pi-remote-exec: ripgrep (rg) not found on the remote host`；
 - 同样 `defaultActive: false`（opt-in）。测试与 pi 本地 grep 逐行对比：8 组查询（literal / ignoreCase / glob / context / 子目录 / 单文件 / 无匹配）输出与 details 完全一致（仅 rg 并行遍历顺序不确定，按排序后比较）；POSIX 与 PowerShell 双后端均通过。
 
+### `codemode` 无需额外代码即可远端执行（已验证）
+
+pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，脚本通过 `tools.bash(...)` / `tools.read(...)` / `tools.write(...)` / `tools.edit(...)` 调工具——这些调用走的是 pi 的工具注册表，也就是本扩展注册的远端定义。因此 codemode 脚本里的工具调用**自动落到远端**，不需要我们改 codemode：
+
+- 真实验证：`pi --print --tools +codemode` + mock LLM 发出一个 codemode 调用，脚本内 `tools.write` → `tools.read` → `tools.bash` 全部在 B（alpine musl 容器）执行：结果含容器 hostname、`CODE_READ=CODE_WRITE_OK`，ssh 影子校验 B 上 `codemode-written.txt` 落盘（见 `test/integration-pi-e2e.ts` 场景 2）。
+
 ## 已知边界（pi 自身 seam 的限制）
 
 - **`find` 已远端化**（走 `FindOperations.glob` seam）：不依赖远端 fd。与本地 fd 的行为差异：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore `**/node_modules/**`、`**/.git/**`），结果顺序为远端遍历顺序（工具输出不再排序）。
@@ -143,8 +149,9 @@ pi 的 grep 工具**搜索进程本身没有 Operations seam**（`GrepOperations
 - [x] **find 远端 Operations**（opt-in，走 `FindOperations.glob` seam）：远端 `find . -print` / PowerShell 递归枚举 + 本地 fd 风格 glob 匹配；40 项文件检查 + 51 项扩展检查在 POSIX 与 PowerShell 双后端全绿
 - [x] **Windows/PowerShell 数据面后端**：`powershell -EncodedCommand` + .NET API 实现 read/write/edit/ls；自动探测 Windows 或 `PI_REMOTE_EXEC_BACKEND=powershell` 强制；脚本经 ssh→pwsh 7.7.1 跑通全部 62 项检查（真机 Windows 待验收）
 - [x] **grep 远端化**（execute 覆盖，保持元数据零漂移）：远端 `rg --json` + pi 同款解析/格式化；POSIX（流式 + 提前 kill）与 PowerShell（`& rg @a`）双后端均可用；文件检查 53 项 + 扩展检查 64 项双后端全绿
-- [ ] **M3** 真机 Windows 验收、`codemode`、持久 helper 协议
-- [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三次工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
+- [ ] **M3** 真机 Windows 验收、持久 helper 协议
+- [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
+- [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）
 - [ ] 真机 B 验收：物理第二台机器（当前用容器/本机 sshd 代 B）
 
 ## 开发
@@ -159,8 +166,9 @@ npm run smoke:e2e -- root@localhost 2222   # 真实 pi 进程（--print + mock L
 ```
 
 `test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的
-tool call 调 `bash` / `write` / `read`，断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验
-B 上的文件确实被写入。
+tool call 执行两个场景：① 依次调 `bash` / `write` / `read`；② `--tools +codemode` 下由 codemode 脚本
+调用 `tools.write` / `tools.read` / `tools.bash`。断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh
+影子校验 B 上的文件确实被写入（共 18 项检查）。
 
 参考 [agentline](https://github.com/mybilibili-project/agentline) 验证过的「工具执行位置与会话位置解耦」路线，把方向反过来：**本地大脑 + 远端手脚**。
 
