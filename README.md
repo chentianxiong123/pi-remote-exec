@@ -52,8 +52,21 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 | `PI_REMOTE_EXEC_HOST` | **必填**。SSH 目标：`user@host` 或 ssh config 别名 | `dev@192.168.1.50` |
 | `PI_REMOTE_EXEC_SSH_ARGS` | 可选。追加的 ssh 参数（空格分隔） | `-i ~/.ssh/id_ed25519 -p 2222` |
 | `PI_REMOTE_EXEC_PATH_MAP` | 可选。A/B 机目录布局不一致时的 cwd 前缀映射 | `/home/a=/home/dev,/data=/mnt/data` |
+| `PI_REMOTE_EXEC_SHELL` | 可选。指定远端执行命令所用的 shell（见下方 musl 说明） | `bash` |
 
 未设置 `PI_REMOTE_EXEC_HOST` 时扩展不注册任何工具，`bash` 保持内置本地行为（安全降级）。
+
+### musl / 精简镜像（Alpine 等）注意
+
+命令默认由远端账户的**登录 shell** 解释。在 Alpine/musl 这类精简镜像上，登录 shell 是 busybox `ash`，
+**不支持 bash 专有语法**（数组 `a=(...)`、`[[ ]]`、进程替换 `<(...)`、`{1..3}` 展开等），pi 的 `bash`
+工具若敲出这类语法会报 `syntax error`。常用 POSIX 工具（ls/grep/find/sed/awk/tar…）busybox 都自带，不受影响。
+
+两种解法：
+1. **远端装 bash**（Alpine：`apk add bash`，musl 上有官方编译的 bash），并设 `PI_REMOTE_EXEC_SHELL=bash`——扩展会改用 `bash -c '<command>'` 执行，获得完整 bash 语义；
+2. 仅用 POSIX 兼容命令，则无需任何配置。
+
+已在 `alpine:3.20`（musl）容器实测：默认 ash 下 `a=(10 20 30)` 报 `syntax error`；`PI_REMOTE_EXEC_SHELL=bash` 后数组/`[[ ]]`/`${v//x/Z}` 全部正常。
 
 ## 使用
 
@@ -72,6 +85,7 @@ mkdir -p ~/.pi/agent/extensions/pi-remote-exec
 
 - [x] **M0 架构验证**：Operations 缝、同名覆盖、prompt/渲染器零漂移、cwd 传递——全部在 pi 源码核实
 - [x] **M1 bash 远端执行**：`createRemoteBashOperations`（SSH 流式 + exit code + timeout/abort），独立冒烟测试通过
+- [x] **musl 容器验收**：`alpine:3.20` 临时容器（sshd，端口映射，tmpfs）实测命令落在容器 CPU；补 `remoteShell` 选项解决 busybox ash 不兼容 bash 语法的问题
 - [ ] **M2** `read` / `write` / `edit` 远端 Operations（同一模式）
 - [ ] **M3** cwd/env 持久会话（ControlMaster）、`codemode`、路径映射增强
 - [ ] 真机 B 验收：agent 在 pi 里敲命令，确认落在 B 的 CPU

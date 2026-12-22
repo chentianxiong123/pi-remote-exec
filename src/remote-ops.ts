@@ -22,6 +22,15 @@ export interface RemoteExecConfig {
 	 * Useful when A and B do not share the same filesystem layout. Empty/omitted = pass cwd through.
 	 */
 	pathMap?: Array<[from: string, to: string]>;
+	/**
+	 * Optional remote shell to run the command under, e.g. "bash" or "/bin/bash".
+	 *
+	 * By default the command is interpreted by the remote account's login shell. On minimal images
+	 * (Alpine/musl) that is busybox `ash`, which rejects bash-only syntax (arrays, `[[ ]]`, process
+	 * substitution, etc.). Setting this runs `cd <cwd> && <remoteShell> -c '<command>'`, giving the
+	 * command full bash semantics — as long as that shell exists on the remote. Omitted = login shell.
+	 */
+	remoteShell?: string;
 }
 
 /** Single-quote a string for safe use as one shell token. */
@@ -71,7 +80,10 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 				const cdPart = mappedCwd
 					? `cd ${quote(mappedCwd)} 2>/dev/null || { echo "pi-remote-exec: remote cwd not found: ${mappedCwd}" >&2; exit 126; }`
 					: "";
-				const remoteScript = cdPart ? `${cdPart}\n${command}` : command;
+				// When a remote shell is configured, hand the command to it via `-c` (single-quoted so the
+				// login shell passes it through verbatim) instead of letting the login shell parse bash-isms.
+				const commandPart = config.remoteShell ? `${config.remoteShell} -c ${quote(command)}` : command;
+				const remoteScript = cdPart ? `${cdPart}\n${commandPart}` : commandPart;
 
 				const args = [
 					...(config.sshArgs ?? []),

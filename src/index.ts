@@ -16,6 +16,8 @@
  *   PI_REMOTE_EXEC_HOST        ssh destination, e.g. "user@host" or an ssh config alias (required)
  *   PI_REMOTE_EXEC_SSH_ARGS    extra ssh args, space-separated, e.g. "-i /path/key -p 2222"
  *   PI_REMOTE_EXEC_PATH_MAP    cwd prefix mapping, "localA=remoteB,localC=remoteD"
+ *   PI_REMOTE_EXEC_SHELL       remote shell to run commands under, e.g. "bash" (optional; needed on
+ *                              minimal images like Alpine/musl whose login shell is busybox ash)
  */
 import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createRemoteBashOperations, type RemoteExecConfig } from "./remote-ops.js";
@@ -40,7 +42,14 @@ function loadConfig(): RemoteExecConfig | null {
 		}
 	}
 
-	return { host, sshArgs, pathMap: pathMap.length > 0 ? pathMap : undefined };
+	const remoteShell = process.env.PI_REMOTE_EXEC_SHELL?.trim() || undefined;
+
+	return {
+		host,
+		sshArgs,
+		pathMap: pathMap.length > 0 ? pathMap : undefined,
+		remoteShell,
+	};
 }
 
 export default function (pi: ExtensionAPI) {

@@ -2,16 +2,24 @@
  * Standalone smoke test for createRemoteBashOperations — runs without the pi runtime
  * (remote-ops.ts only has type-only imports from pi, which type-stripping erases).
  *
- * Usage: node test/smoke-remote-ops.ts [ssh-target]
- * Defaults to ssh'ing into localhost (needs local sshd). Pass a host to test a real remote.
+ * Usage: node test/smoke-remote-ops.ts [ssh-target] [port]
+ * Defaults to ssh'ing into localhost (needs local sshd). Pass a host (and optional port) to test a
+ * real remote — e.g. a throwaway container: `node test/smoke-remote-ops.ts localhost 2222`.
  */
 // Import the .ts source directly: this standalone test runs under Node's type-stripping, which does
 // not rewrite `.js` specifiers to `.ts` (pi's own extension loader does that at runtime).
 import { createRemoteBashOperations } from "../src/remote-ops.ts";
 
 const host = process.argv[2] ?? "localhost";
+const port = process.argv[3];
 // Isolate host-key checking so a stale/changed known_hosts entry can't break the test.
-const sshArgs = ["-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no"];
+const sshArgs = [
+	"-o",
+	"UserKnownHostsFile=/dev/null",
+	"-o",
+	"StrictHostKeyChecking=no",
+	...(port ? ["-p", port] : []),
+];
 
 const ops = createRemoteBashOperations({ host, sshArgs });
 
