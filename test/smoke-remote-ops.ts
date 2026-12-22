@@ -8,7 +8,8 @@
  */
 // Import the .ts source directly: this standalone test runs under Node's type-stripping, which does
 // not rewrite `.js` specifiers to `.ts` (pi's own extension loader does that at runtime).
-import { createRemoteBashOperations } from "../src/remote-ops.ts";
+import { existsSync } from "node:fs";
+import { closeControlMaster, controlMasterSocket, createRemoteBashOperations } from "../src/remote-ops.ts";
 
 const host = process.argv[2] ?? "localhost";
 const port = process.argv[3];
@@ -21,7 +22,8 @@ const sshArgs = [
 	...(port ? ["-p", port] : []),
 ];
 
-const ops = createRemoteBashOperations({ host, sshArgs });
+const config = { host, sshArgs };
+const ops = createRemoteBashOperations(config);
 
 async function run(label: string, command: string, cwd: string, timeout?: number) {
 	let streamed = "";
@@ -73,6 +75,24 @@ async function main() {
 		const msg = e instanceof Error ? e.message : String(e);
 		if (msg !== "aborted") throw new Error(`expected aborted, got: ${msg}`);
 		process.stdout.write("\n=== abort ===\n(abort correctly threw: aborted)\n");
+	}
+
+	// 6. ControlMaster socket is created during calls and closeControlMaster() removes it
+	const sock = controlMasterSocket(config);
+	if (sock) {
+		if (!existsSync(sock)) throw new Error(`expected control socket to exist: ${sock}`);
+		process.stdout.write(`\n=== control-master ===\nsocket exists: ${sock}\n`);
+		await closeControlMaster(config);
+		let gone = false;
+		for (let i = 0; i < 40; i++) {
+			if (!existsSync(sock)) {
+				gone = true;
+				break;
+			}
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		if (!gone) throw new Error("control socket still exists after closeControlMaster");
+		process.stdout.write("(closeControlMaster removed the socket)\n");
 	}
 
 	process.stdout.write("\nALL SMOKE TESTS PASSED\n");

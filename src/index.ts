@@ -38,52 +38,12 @@ import {
 	createRemoteReadOperations,
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
+import { loadConfig } from "./config.ts";
 import { createRemoteGrepDefinition } from "./remote-grep.ts";
-import { createRemoteBashOperations, probeCapabilities, type RemoteExecConfig } from "./remote-ops.ts";
-
-function loadConfig(): RemoteExecConfig | null {
-	const host = process.env.PI_REMOTE_EXEC_HOST?.trim();
-	if (!host) return null;
-
-	const sshArgs = process.env.PI_REMOTE_EXEC_SSH_ARGS?.trim()
-		? process.env.PI_REMOTE_EXEC_SSH_ARGS.trim().split(/\s+/).filter(Boolean)
-		: undefined;
-
-	const pathMap: Array<[string, string]> = [];
-	const rawPathMap = process.env.PI_REMOTE_EXEC_PATH_MAP?.trim();
-	if (rawPathMap) {
-		for (const pair of rawPathMap.split(",")) {
-			const idx = pair.indexOf("=");
-			if (idx <= 0) continue;
-			const from = pair.slice(0, idx).trim();
-			const to = pair.slice(idx + 1).trim();
-			if (from && to) pathMap.push([from, to]);
-		}
-	}
-
-	// "login" forces the login shell (disables bash auto-detection); any other value names the shell.
-	const rawShell = process.env.PI_REMOTE_EXEC_SHELL?.trim();
-	const remoteShell = rawShell && rawShell !== "login" ? rawShell : undefined;
-	const autoShell = rawShell === "login" ? false : true;
-
-	const rawBackend = process.env.PI_REMOTE_EXEC_BACKEND?.trim();
-	const backend =
-		rawBackend === "posix" || rawBackend === "powershell" || rawBackend === "auto" ? rawBackend : undefined;
-	const powershellPath = process.env.PI_REMOTE_EXEC_POWERSHELL?.trim() || undefined;
-
-	return {
-		host,
-		sshArgs,
-		pathMap: pathMap.length > 0 ? pathMap : undefined,
-		remoteShell,
-		autoShell,
-		backend,
-		powershellPath,
-	};
-}
+import { closeControlMaster, createRemoteBashOperations, probeCapabilities, type RemoteExecConfig } from "./remote-ops.ts";
 
 export default function (pi: ExtensionAPI) {
-	const config = loadConfig();
+	const config = loadConfig(process.env);
 
 	if (config) {
 		// The cwd here is only a fallback; at runtime pi injects ctx.cwd (the session cwd), which is
@@ -109,6 +69,10 @@ export default function (pi: ExtensionAPI) {
 		// definition metadata and only replace execute() to run rg on the remote. Opt-in like ls/find.
 		pi.registerTool(createRemoteGrepDefinition(config, process.cwd()));
 	}
+
+	pi.on("session_shutdown", async () => {
+		if (config) await closeControlMaster(config);
+	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (!config) {

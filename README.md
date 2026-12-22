@@ -50,7 +50,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 | 变量 | 说明 | 示例 |
 |---|---|---|
 | `PI_REMOTE_EXEC_HOST` | **必填**。SSH 目标：`user@host` 或 ssh config 别名 | `dev@192.168.1.50` |
-| `PI_REMOTE_EXEC_SSH_ARGS` | 可选。追加的 ssh 参数（空格分隔） | `-i ~/.ssh/id_ed25519 -p 2222` |
+| `PI_REMOTE_EXEC_SSH_ARGS` | 可选。追加的 ssh 参数（支持单/双引号与反斜杠转义，可含空格） | `-i "/my keys/id" -o "ProxyCommand=ssh -W %h:%p jump"` |
 | `PI_REMOTE_EXEC_PATH_MAP` | 可选。A/B 机路径前缀映射（用于 cwd **和文件路径**；支持 `/` 与 `\` 混用并自动规范化，如 `C:\work=/work`） | `/home/a=/home/dev,/data=/mnt/data` |
 | `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明） | `bash` |
 | `PI_REMOTE_EXEC_BACKEND` | 可选。文件操作后端：`auto`（默认，探测）\|`posix`\|`powershell` | `powershell` |
@@ -70,6 +70,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 默认给 ssh 加 `ControlMaster=auto` + `ControlPersist=60`（socket 在 `$TMPDIR/pire-<hash>.sock`），
 第一次调用建立连接，之后每次工具调用跳过 TCP/认证握手：实测容器上 **0.15–0.19s → 0.01–0.02s/次**。
 `PI_REMOTE_EXEC_SSH_ARGS` 里自带 `-o ControlMaster=...` 时以用户参数为准（OpenSSH 先出现的选项生效）。
+扩展在 `session_shutdown` 时会 `ssh -O exit` 关闭 master 并移除 socket（不留下 lingering ssh 进程）。
 
 ### 文件操作（read / write / edit）
 
@@ -160,7 +161,8 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 ```bash
 npm install          # 仅装 typescript / @types/node（运行期零依赖）
 npm run typecheck    # tsc --noEmit
-npm run smoke        # bash 工具远端冒烟测试（默认打 localhost）
+npm run smoke        # bash 工具远端冒烟测试（含 abort / ControlMaster 关闭）
+npm run smoke:config # 纯单元测试：env 配置解析与引号分词
 npm run smoke:file   # read/write/edit/ls/find/grep 端到端冒烟（走 pi 真实工具定义）
 npm run smoke:ext    # 扩展注册 + 零感知元数据一致性检查 + 端到端执行
 npm run smoke:e2e -- root@localhost 2222   # 真实 pi 进程（--print + mock LLM）端到端：bash/write/read 落到 B

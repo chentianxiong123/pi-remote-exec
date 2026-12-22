@@ -92,17 +92,41 @@ function signalToNumber(sig: NodeJS.Signals | string | null): number | undefined
 	return table[sig];
 }
 
+/** SSH connection-multiplexing socket path for this config, or null when multiplexing is off. */
+export function controlMasterSocket(config: RemoteExecConfig): string | null {
+	if (config.controlMaster === false) return null;
+	const key = `${config.host}\u0000${(config.sshArgs ?? []).join("\u0000")}`;
+	const hash = createHash("sha1").update(key).digest("hex").slice(0, 12);
+	return join(tmpdir(), `pire-${hash}.sock`);
+}
+
 /** Assemble the ssh argument list (user args first, so explicit user options win). */
 export function buildSshArgs(config: RemoteExecConfig): string[] {
 	const args = [...(config.sshArgs ?? [])];
 	args.push("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new");
-	if (config.controlMaster !== false) {
-		const key = `${config.host}\u0000${args.join("\u0000")}`;
-		const hash = createHash("sha1").update(key).digest("hex").slice(0, 12);
-		const sock = join(tmpdir(), `pire-${hash}.sock`);
+	const sock = controlMasterSocket(config);
+	if (sock) {
 		args.push("-o", "ControlMaster=auto", "-o", `ControlPath=${sock}`, "-o", "ControlPersist=60");
 	}
 	return args;
+}
+
+/**
+ * Ask the multiplexing ssh master to exit (removing its socket). No-op when multiplexing is off or
+ * no master is running. Called from the extension's `session_shutdown` handler.
+ */
+export function closeControlMaster(config: RemoteExecConfig): Promise<void> {
+	const sock = controlMasterSocket(config);
+	if (!sock) return Promise.resolve();
+	return new Promise<void>((resolve) => {
+		const child = spawn(
+			"ssh",
+			["-O", "exit", ...(config.sshArgs ?? []), "-o", `ControlPath=${sock}`, config.host],
+			{ stdio: "ignore" },
+		);
+		child.on("error", () => resolve());
+		child.on("close", () => resolve());
+	});
 }
 
 export interface RemoteRunResult {
