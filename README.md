@@ -4,7 +4,7 @@
 
 ## 是什么
 
-pi 会话（大脑 / system / 上下文）留在本地，但 `bash` / `read` / `write` / `edit`（以及可选启用的 `ls`）的**真实执行**落到远端机器：真实 fork/exec、真实文件系统与网络。
+pi 会话（大脑 / system / 上下文）留在本地，但 `bash` / `read` / `write` / `edit`（以及可选启用的 `ls` / `find`）的**真实执行**落到远端机器：真实 fork/exec、真实文件系统与网络。
 
 agent 以为自己在调本地工具，实际每条命令都落在远端的 CPU 上。
 
@@ -90,7 +90,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 - **触发**：能力探测的 POSIX 探针拿不到 `uname` 时，再发一条 PowerShell 标记探针（`powershell -NoProfile -NonInteractive -EncodedCommand <b64>`）；命中则 `os="Windows"`、`backend="powershell"`。也可用 `PI_REMOTE_EXEC_BACKEND=posix|powershell` 强制。
 - **`-EncodedCommand` 传 base64(UTF-16LE)**：整条脚本只有 `[A-Za-z0-9+/=]`，无论远端登录 shell 是 cmd.exe、PowerShell 还是 Git Bash 都能原样执行，绕开引号与换行地狱。
 - **脚本全用 Windows 自带 .NET API**：`[IO.File]::ReadAllBytes/WriteAllBytes`、`[IO.Directory]::CreateDirectory/GetFileSystemEntries`、`Test-Path -LiteralPath`；文件字节以 base64 走 stdout/stdin，不受控制台代码页影响。零部署（Windows 自带 PowerShell 5.1+，只需开 OpenSSH Server 可选功能）。
-- **已验证范围**：PowerShell 脚本经 `ssh localhost` → `powershell -EncodedCommand`（Linux 上的 pwsh 7.7.1）跑完整 19 项文件检查 + 43 项扩展检查全绿（`PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=/tmp/pwsh-portable/pwsh node test/smoke-file-ops.ts`，25 项）。**尚未在真机 Windows 上跑过**——自动探测 Windows 的分支、Windows ACL/路径分隔符/盘符与 OpenSSH-for-Windows 的默认 shell 行为仍待真机验收。
+- **已验证范围**：PowerShell 脚本经 `ssh localhost` → `powershell -EncodedCommand`（Linux 上的 pwsh 7.7.1）跑完整 19 项文件检查 + 43 项扩展检查全绿（`PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=/tmp/pwsh-portable/pwsh node test/smoke-file-ops.ts`，40 项）。**尚未在真机 Windows 上跑过**——自动探测 Windows 的分支、Windows ACL/路径分隔符/盘符与 OpenSSH-for-Windows 的默认 shell 行为仍待真机验收。
 - **命令面 `bash` 在原生 Windows 仍不可用**（没有 bash；除非装 WSL/Git Bash）。数据面已通，命令面要等 POSIX 层或平台配对方案。
 
 ### musl / 精简镜像（Alpine 等）注意
@@ -120,7 +120,8 @@ mkdir -p ~/.pi/agent/extensions/pi-remote-exec
 
 ## 已知边界（pi 自身 seam 的限制）
 
-- **`grep` / `find`**：pi 的这两个工具在 `execute()` 里直接 `spawn` 本地的 `ripgrep` / `fd`（`ensureTool("rg")` 自动下载），`GrepOperations` 只有 `isDirectory`，`FindOperations` 只有 `exists`/`glob`——**搜索进程本身没有远端 seam**（pi 源码注释原文：*"The search always runs the local ripgrep; to search a remote system, override the tool's execute()."*）。要远端化必须重写 `execute()`（或做 `rg`/`fd` 的 PATH 转发 shim，并承担远端需装 rg/fd 的部署），与「零漂移」冲突，故暂未纳入；不影响默认激活的四个工具。
+- **`grep`**：pi 的 grep 工具在 `execute()` 里直接 `spawn` 本地 `ripgrep`（`ensureTool("rg")`），`GrepOperations` 只有 `isDirectory`——**搜索进程本身没有远端 seam**（pi 源码注释原文：*"The search always runs the local ripgrep; to search a remote system, override the tool's execute()."*）。要远端化必须重写 `execute()`（复制 ~200 行 rg JSON 解析/格式化，易漂移）或做 `rg` 的 PATH 转发 shim（受 pi 的 TOOLS_DIR 优先解析影响，且远端需装 rg），故暂未纳入；不影响默认激活的四个工具。
+- **`find` 已远端化**（走 `FindOperations.glob` seam）：不依赖远端 fd。与本地 fd 的行为差异：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore `**/node_modules/**`、`**/.git/**`），结果顺序为远端遍历顺序（工具输出不再排序）。
 - **Windows 原生远端**：数据面已有 PowerShell 后端（见上节，脚本在 pwsh 7.7.1 验证，真机 Windows 未验收）；命令面 `bash` 契约仍依赖 WSL/Git Bash 等 POSIX 层或按平台配对（Windows 脑→pi 的 `powershell` 工具）。
 
 ## 里程碑
@@ -128,10 +129,11 @@ mkdir -p ~/.pi/agent/extensions/pi-remote-exec
 - [x] **M0 架构验证**：Operations 缝、同名覆盖、prompt/渲染器零漂移、cwd 传递——全部在 pi 源码核实
 - [x] **M1 bash 远端执行**：`createRemoteBashOperations`（SSH 流式 + exit code + timeout/abort），独立冒烟测试通过
 - [x] **musl 容器验收**：`alpine:3.20` 临时容器（sshd，端口映射，tmpfs）实测命令落在容器 CPU；补 `remoteShell` 选项解决 busybox ash 不兼容 bash 语法的问题
-- [x] **M2 `read` / `write` / `edit` 远端 Operations**：纯 POSIX 原语零部署实现、字节精确、带 `.code` 的错误、路径映射、能力探测自动选 bash、ControlMaster 连接复用；25 项文件操作端到端检查（含 pathMap） + 43 项零感知元数据一致性检查在 musl 容器通过
+- [x] **M2 `read` / `write` / `edit` 远端 Operations**：纯 POSIX 原语零部署实现、字节精确、带 `.code` 的错误、路径映射、能力探测自动选 bash、ControlMaster 连接复用；25 项文件操作端到端检查（含 pathMap） + 51 项零感知元数据一致性检查在 musl 容器通过
 - [x] **ls 远端 Operations**（opt-in，`defaultActive: false`）：`test -e`/`test -d`/`ls -1Ap` + 条目类型缓存
+- [x] **find 远端 Operations**（opt-in，走 `FindOperations.glob` seam）：远端 `find . -print` / PowerShell 递归枚举 + 本地 fd 风格 glob 匹配；40 项文件检查 + 51 项扩展检查在 POSIX 与 PowerShell 双后端全绿
 - [x] **Windows/PowerShell 数据面后端**：`powershell -EncodedCommand` + .NET API 实现 read/write/edit/ls；自动探测 Windows 或 `PI_REMOTE_EXEC_BACKEND=powershell` 强制；脚本经 ssh→pwsh 7.7.1 跑通全部 62 项检查（真机 Windows 待验收）
-- [ ] **M3** 真机 Windows 验收、`rg`/`fd` 转发或 grep/find 远端 execute、`codemode`、持久 helper 协议
+- [ ] **M3** 真机 Windows 验收、grep 远端化（需 execute 覆盖或 rg shim）、`codemode`、持久 helper 协议
 - [ ] 真机 B 验收：agent 在 pi 里敲命令，确认落在 B 的 CPU
 
 ## 开发
@@ -140,7 +142,7 @@ mkdir -p ~/.pi/agent/extensions/pi-remote-exec
 npm install          # 仅装 typescript / @types/node（运行期零依赖）
 npm run typecheck    # tsc --noEmit
 npm run smoke        # bash 工具远端冒烟测试（默认打 localhost）
-npm run smoke:file   # read/write/edit/ls 端到端冒烟（走 pi 真实工具定义）
+npm run smoke:file   # read/write/edit/ls/find 端到端冒烟（走 pi 真实工具定义）
 npm run smoke:ext    # 扩展注册 + 零感知元数据一致性检查 + 端到端执行
 ```
 

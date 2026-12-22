@@ -11,12 +11,15 @@
 // Import .ts sources directly: Node's type stripping does not rewrite `.js` specifiers (pi's loader does).
 import {
 	createEditToolDefinition,
+	createFindToolDefinition,
 	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { matchGlob } from "../src/glob.ts";
 import {
 	createRemoteEditOperations,
+	createRemoteFindOperations,
 	createRemoteLsOperations,
 	createRemoteReadOperations,
 	createRemoteWriteOperations,
@@ -57,6 +60,7 @@ const readTool = createReadToolDefinition("/pi-work", { operations: createRemote
 const writeTool = createWriteToolDefinition("/pi-work", { operations: createRemoteWriteOperations(config) });
 const editTool = createEditToolDefinition("/pi-work", { operations: createRemoteEditOperations(config) });
 const lsTool = createLsToolDefinition("/pi-work", { operations: createRemoteLsOperations(config) });
+const findTool = createFindToolDefinition("/pi-work", { operations: createRemoteFindOperations(config) });
 const bashOps = createRemoteBashOperations(config);
 
 let passed = 0;
@@ -150,6 +154,61 @@ async function main() {
 	);
 	const missingList = await lsTool.execute("t10", { path: "no-such-dir" }, undefined, undefined, ctx).catch((e) => e);
 	expect(String(missingList).includes("Path not found"), "ls reports missing path", String(missingList));
+
+	console.log(`\n=== find (operations.glob seam, no fd needed on remote) ===`);
+	// Build a small tree: src/a.ts, src/nested/b.ts, src/nested/c.json, docs/readme.md, .hidden/secret.txt,
+	// node_modules/pkg/index.js, .git/config, top.txt
+	await bashOps.exec(
+		"rm -rf src docs .hidden node_modules .git top.txt && mkdir -p src/nested docs .hidden node_modules/pkg .git && " +
+			"printf 'a' > src/a.ts && printf 'b' > src/nested/b.ts && printf '{}' > src/nested/c.json && " +
+			"printf 'r' > docs/readme.md && printf 's' > .hidden/secret.txt && printf 'j' > node_modules/pkg/index.js && " +
+			"printf 'g' > .git/config && printf 't' > top.txt",
+		"/pi-work",
+		{ onData: () => {} },
+	);
+	const names = (r: any) =>
+		textOf(r)
+			.split("\n")
+			.map((l) => l.trim())
+			.filter((l) => l && !l.startsWith("["))
+			.sort();
+
+	const f1 = await findTool.execute("f1", { pattern: "*.ts" }, undefined, undefined, ctx);
+	expect(
+		JSON.stringify(names(f1)) === JSON.stringify(["src/a.ts", "src/nested/b.ts"]),
+		"find *.ts matches basenames recursively",
+		textOf(f1),
+	);
+	const f2 = await findTool.execute("f2", { pattern: "src/**/*.ts" }, undefined, undefined, ctx);
+	expect(
+		JSON.stringify(names(f2)) === JSON.stringify(["src/a.ts", "src/nested/b.ts"]),
+		"find path pattern with ** matches nested",
+		textOf(f2),
+	);
+	const f3 = await findTool.execute("f3", { pattern: "**/*.json" }, undefined, undefined, ctx);
+	expect(JSON.stringify(names(f3)) === JSON.stringify(["src/nested/c.json"]), "find **/*.json", textOf(f3));
+	const f4 = await findTool.execute("f4", { pattern: "*.js" }, undefined, undefined, ctx);
+	expect(textOf(f4).includes("No files found matching pattern"), "find ignores node_modules/.git (ignore list)", textOf(f4));
+	const f5 = await findTool.execute("f5", { pattern: "*.txt" }, undefined, undefined, ctx);
+	expect(
+		names(f5).includes(".hidden/secret.txt") && names(f5).includes("top.txt"),
+		"find includes hidden entries (--hidden semantics)",
+		textOf(f5),
+	);
+	const f6 = await findTool.execute("f6", { pattern: "*.ts", limit: 1 }, undefined, undefined, ctx);
+	expect(textOf(f6).includes("1 results limit reached"), "find limit notice", textOf(f6));
+	const f7 = await findTool.execute("f7", { pattern: "*", path: "nope-dir" }, undefined, undefined, ctx).catch((e) => e);
+	expect(String(f7).includes("Path not found"), "find missing path errors", String(f7));
+
+	console.log(`\n=== glob matcher unit checks ===`);
+	expect(matchGlob("*.ts", "a/b/c.ts") === true, "basename match for pattern without /");
+	expect(matchGlob("*.ts", "a/b/c.js") === false, "basename mismatch");
+	expect(matchGlob("src/**/*.ts", "src/a.ts") === true, "**/ matches zero dirs");
+	expect(matchGlob("src/**/*.ts", "src/x/y/a.ts") === true, "**/ matches deep dirs");
+	expect(matchGlob("**/node_modules/**", "node_modules/pkg/index.js") === true, "ignore leading **/");
+	expect(matchGlob("**/node_modules/**", "a/node_modules/pkg/index.js") === true, "ignore nested");
+	expect(matchGlob("*.{ts,js}", "x/a.js") === true, "brace alternation");
+	expect(matchGlob("file[0-9].txt", "dir/file3.txt") === true, "char class");
 
 	console.log(`\n=== edge cases ===`);
 	// Paths with spaces + non-ASCII names.

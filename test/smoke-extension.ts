@@ -11,6 +11,7 @@
 import {
 	createBashToolDefinition,
 	createEditToolDefinition,
+	createFindToolDefinition,
 	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
@@ -66,6 +67,7 @@ const locals: Record<string, any> = {
 	write: createWriteToolDefinition(cwd),
 	edit: createEditToolDefinition(cwd),
 	ls: createLsToolDefinition(cwd),
+	find: createFindToolDefinition(cwd),
 };
 
 console.log("=== registered names & metadata parity ===");
@@ -93,6 +95,13 @@ for (const field of ["name", "label", "description", "promptSnippet", "promptGui
 	expect(JSON.stringify(lsDef[field]) === JSON.stringify(locals.ls[field]), `ls.${field} identical to built-in`);
 }
 expect(JSON.stringify(lsDef.parameters) === JSON.stringify(locals.ls.parameters), "ls.parameters schema identical");
+const findDef = registered.get("find")?.definition;
+expect(Boolean(findDef), "find registered (opt-in)");
+expect(findDef.defaultActive === false, "find defaultActive=false so the agent's visible toolset is unchanged");
+for (const field of ["name", "label", "description", "promptSnippet", "promptGuidelines"]) {
+	expect(JSON.stringify(findDef[field]) === JSON.stringify(locals.find[field]), `find.${field} identical to built-in`);
+}
+expect(JSON.stringify(findDef.parameters) === JSON.stringify(locals.find.parameters), "find.parameters schema identical");
 expect(events.includes("session_start"), "session_start handler registered");
 
 console.log("=== end-to-end through the registered remote tools ===");

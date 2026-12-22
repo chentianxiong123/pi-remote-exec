@@ -14,7 +14,8 @@
  * Paths arriving here are absolute paths on machine A (pi resolves them against the session cwd).
  * They are translated to machine B paths through `config.pathMap` before touching the remote.
  */
-import type { EditOperations, LsOperations, ReadOperations, WriteOperations } from "@earendil-works/pi-coding-agent";
+import type { EditOperations, FindOperations, LsOperations, ReadOperations, WriteOperations } from "@earendil-works/pi-coding-agent";
+import { matchGlob, matchesAnyIgnore } from "./glob.ts";
 import {
 	mapPath,
 	psQuote,
@@ -418,6 +419,94 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 			}
 			lastListing = { dir: absolutePath, isDir };
 			return names;
+		},
+	};
+}
+
+const LIST_TIMEOUT = 120;
+
+async function remoteExists(config: RemoteExecConfig, absolutePath: string): Promise<boolean> {
+	const remotePath = mapPath(absolutePath, config.pathMap);
+	if (await isPs(config)) {
+		const result = await runPowerShell(
+			config,
+			[`$ErrorActionPreference = 'Stop'`, `if (Test-Path -LiteralPath ${psQuote(remotePath)}) { [Console]::Out.Write('YES') } else { [Console]::Out.Write('NO') }`].join("\n"),
+			{ timeout: FILE_OP_TIMEOUT },
+		);
+		throwIfFailed(result, "exists", absolutePath);
+		return result.stdout.toString("utf8").trim() === "YES";
+	}
+	const result = await runRemote(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
+	if (result.exitCode === 0) return true;
+	if (result.exitCode === 1) return false;
+	throwIfFailed(result, "exists", absolutePath);
+	return false;
+}
+
+/** List every descendant entry under `absolutePath` as `/`-separated paths relative to it. */
+async function remoteListEntries(config: RemoteExecConfig, absolutePath: string): Promise<string[]> {
+	const remotePath = mapPath(absolutePath, config.pathMap);
+	const entries: string[] = [];
+
+	if (await isPs(config)) {
+		const script = [
+			`$ErrorActionPreference = 'Stop'`,
+			`try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}`,
+			`$p = ${psQuote(remotePath)}`,
+			`if (-not (Test-Path -LiteralPath $p)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
+			`if (-not (Test-Path -LiteralPath $p -PathType Container)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
+			`try { $items = [IO.Directory]::GetFileSystemEntries($p, '*', [IO.SearchOption]::AllDirectories) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+			`$base = $p.TrimEnd([char[]]@('\\', '/'))`,
+			`foreach ($e in $items) {`,
+			`  $rel = $e.Substring($base.Length).TrimStart([char[]]@('\\', '/'))`,
+			`  [Console]::Out.WriteLine($rel.Replace('\\', '/'))`,
+			`}`,
+		].join("\n");
+		const result = await runPowerShell(config, script, { timeout: LIST_TIMEOUT });
+		throwIfFailed(result, "glob", absolutePath);
+		for (const line of result.stdout.toString("utf8").split("\n")) {
+			const trimmed = line.replace(/\r$/, "");
+			if (trimmed) entries.push(trimmed);
+		}
+		return entries;
+	}
+
+	// Portable POSIX: cd into the dir and print every descendant (including '.' first, which we skip).
+	const script = [
+		`p=${quote(remotePath)}`,
+		`cd "$p" 2>/dev/null || { printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; }`,
+		`find . -print`,
+	].join("\n");
+	const result = await runRemote(config, script, { timeout: LIST_TIMEOUT });
+	throwIfFailed(result, "glob", absolutePath);
+	for (const line of result.stdout.toString("utf8").split("\n")) {
+		if (!line || line === ".") continue;
+		entries.push(line.startsWith("./") ? line.slice(2) : line);
+	}
+	return entries;
+}
+
+/**
+ * Remote FindOperations for pi's find tool.
+ *
+ * pi's find tool uses fd by default; when `operations.glob` is provided it uses that instead
+ * (documented seam in find.ts: "If custom operations provide glob(), use that instead of fd.").
+ * We stream the remote tree listing and apply fd-like glob matching locally, so no fd/rg is
+ * needed on the remote and the result formatting stays pi's own.
+ */
+export function createRemoteFindOperations(config: RemoteExecConfig): FindOperations {
+	return {
+		exists: (absolutePath) => remoteExists(config, absolutePath),
+		glob: async (pattern, cwd, options) => {
+			const entries = await remoteListEntries(config, cwd);
+			const results: string[] = [];
+			for (const rel of entries) {
+				if (matchesAnyIgnore(options.ignore, rel)) continue;
+				if (!matchGlob(pattern, rel)) continue;
+				results.push(rel);
+				if (results.length >= options.limit) break;
+			}
+			return results;
 		},
 	};
 }
