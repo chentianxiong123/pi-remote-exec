@@ -4,23 +4,34 @@
  * Mechanism (verified against pi source):
  *  - pi exposes a pluggable Operations layer on each file/shell tool, documented as the seam to
  *    "delegate ... to remote systems (for example SSH)".
- *  - We rebuild the tool with pi's OWN factory (`createBashToolDefinition`) but inject remote
- *    operations. The schema, prompt snippet, guidelines, TUI renderers and execute logic are
- *    therefore byte-identical to the built-in tool — only the I/O lands remotely.
+ *  - We rebuild each tool with pi's OWN factory (`createBashToolDefinition`, `createReadToolDefinition`,
+ *    ...) but inject remote operations. The schema, prompt snippet, guidelines, TUI renderers and
+ *    execute logic are therefore byte-identical to the built-in tool — only the I/O lands remotely.
  *  - Registering under the same name replaces the built-in tool wholesale (pi merges extension
  *    tools over base tools by name in the tool registry and prompt metadata).
  *
- * M1 scope: bash. read/write/edit follow the identical pattern in M2.
+ * Scope: bash + read + write + edit. find/grep/ls/codemode follow the same pattern.
  *
  * Config (env):
  *   PI_REMOTE_EXEC_HOST        ssh destination, e.g. "user@host" or an ssh config alias (required)
  *   PI_REMOTE_EXEC_SSH_ARGS    extra ssh args, space-separated, e.g. "-i /path/key -p 2222"
- *   PI_REMOTE_EXEC_PATH_MAP    cwd prefix mapping, "localA=remoteB,localC=remoteD"
- *   PI_REMOTE_EXEC_SHELL       remote shell to run commands under, e.g. "bash" (optional; needed on
- *                              minimal images like Alpine/musl whose login shell is busybox ash)
+ *   PI_REMOTE_EXEC_PATH_MAP    path prefix mapping, "localA=remoteB,localC=remoteD"
+ *   PI_REMOTE_EXEC_SHELL       remote shell, e.g. "bash"; "login" = never auto-pick bash
+ *                              (unset = probe remote and use bash when available)
  */
-import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createRemoteBashOperations, type RemoteExecConfig } from "./remote-ops.js";
+import {
+	createBashToolDefinition,
+	createEditToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
+	type ExtensionAPI,
+} from "@earendil-works/pi-coding-agent";
+import {
+	createRemoteEditOperations,
+	createRemoteReadOperations,
+	createRemoteWriteOperations,
+} from "./remote-file-ops.ts";
+import { createRemoteBashOperations, type RemoteExecConfig } from "./remote-ops.ts";
 
 function loadConfig(): RemoteExecConfig | null {
 	const host = process.env.PI_REMOTE_EXEC_HOST?.trim();
@@ -42,13 +53,17 @@ function loadConfig(): RemoteExecConfig | null {
 		}
 	}
 
-	const remoteShell = process.env.PI_REMOTE_EXEC_SHELL?.trim() || undefined;
+	// "login" forces the login shell (disables bash auto-detection); any other value names the shell.
+	const rawShell = process.env.PI_REMOTE_EXEC_SHELL?.trim();
+	const remoteShell = rawShell && rawShell !== "login" ? rawShell : undefined;
+	const autoShell = rawShell === "login" ? false : true;
 
 	return {
 		host,
 		sshArgs,
 		pathMap: pathMap.length > 0 ? pathMap : undefined,
 		remoteShell,
+		autoShell,
 	};
 }
 
@@ -56,18 +71,19 @@ export default function (pi: ExtensionAPI) {
 	const config = loadConfig();
 
 	if (config) {
-		const remoteBashOps = createRemoteBashOperations(config);
 		// The cwd here is only a fallback; at runtime pi injects ctx.cwd (the session cwd), which is
 		// what the remote operations actually use for the remote `cd`.
-		const bashDefinition = createBashToolDefinition(process.cwd(), { operations: remoteBashOps });
-		pi.registerTool(bashDefinition);
+		pi.registerTool(createBashToolDefinition(process.cwd(), { operations: createRemoteBashOperations(config) }));
+		pi.registerTool(createReadToolDefinition(process.cwd(), { operations: createRemoteReadOperations(config) }));
+		pi.registerTool(createWriteToolDefinition(process.cwd(), { operations: createRemoteWriteOperations(config) }));
+		pi.registerTool(createEditToolDefinition(process.cwd(), { operations: createRemoteEditOperations(config) }));
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (config) {
-			ctx.ui.notify(`pi-remote-exec: bash → ${config.host}`, "info");
+			ctx.ui.notify(`pi-remote-exec: bash/read/write/edit → ${config.host}`, "info");
 		} else {
-			ctx.ui.notify("pi-remote-exec: PI_REMOTE_EXEC_HOST not set — bash stays local.", "warning");
+			ctx.ui.notify("pi-remote-exec: PI_REMOTE_EXEC_HOST not set — tools stay local.", "warning");
 		}
 	});
 }

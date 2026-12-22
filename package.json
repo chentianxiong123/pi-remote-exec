@@ -20,6 +20,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "smoke": "node test/smoke-remote-ops.ts",
+    "smoke:file": "node test/smoke-file-ops.ts",
+    "smoke:ext": "node test/smoke-extension.ts",
     "load": "pi -e ./src/index.ts"
   },
   "engines": {

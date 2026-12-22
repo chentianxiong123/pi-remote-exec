@@ -4,7 +4,7 @@
 
 ## 是什么
 
-pi 会话（大脑 / system / 上下文）留在本地，但 `bash`（及后续的 `read` / `edit` / `write` / `codemode`）的**真实执行**落到远端机器：真实 fork/exec、真实文件系统与网络。
+pi 会话（大脑 / system / 上下文）留在本地，但 `bash` / `read` / `write` / `edit` 的**真实执行**落到远端机器：真实 fork/exec、真实文件系统与网络。
 
 agent 以为自己在调本地工具，实际每条命令都落在远端的 CPU 上。
 
@@ -51,22 +51,47 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 |---|---|---|
 | `PI_REMOTE_EXEC_HOST` | **必填**。SSH 目标：`user@host` 或 ssh config 别名 | `dev@192.168.1.50` |
 | `PI_REMOTE_EXEC_SSH_ARGS` | 可选。追加的 ssh 参数（空格分隔） | `-i ~/.ssh/id_ed25519 -p 2222` |
-| `PI_REMOTE_EXEC_PATH_MAP` | 可选。A/B 机目录布局不一致时的 cwd 前缀映射 | `/home/a=/home/dev,/data=/mnt/data` |
-| `PI_REMOTE_EXEC_SHELL` | 可选。指定远端执行命令所用的 shell（见下方 musl 说明） | `bash` |
+| `PI_REMOTE_EXEC_PATH_MAP` | 可选。A/B 机路径前缀映射（用于 cwd **和文件路径**） | `/home/a=/home/dev,/data=/mnt/data` |
+| `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明） | `bash` |
 
-未设置 `PI_REMOTE_EXEC_HOST` 时扩展不注册任何工具，`bash` 保持内置本地行为（安全降级）。
+未设置 `PI_REMOTE_EXEC_HOST` 时扩展不注册任何工具，`bash`/`read`/`write`/`edit` 保持内置本地行为（安全降级）。
+
+### 能力探测（对 agent 不可见）
+
+首次调用时扩展会在远端跑一次探测（`uname -s`、`$SHELL`、`command -v bash`）并缓存结果：
+- 远端有 `bash` → 自动以 `bash -c '<command>'` 执行 `bash` 工具命令（拿到完整 bash 语义）；
+- 没有 `bash`（如 Alpine 未装）→ 回落到登录 shell；
+- 设 `PI_REMOTE_EXEC_SHELL=<path>` 可显式指定，`PI_REMOTE_EXEC_SHELL=login` 关闭自动探测。
+
+### 连接复用（ControlMaster）
+
+默认给 ssh 加 `ControlMaster=auto` + `ControlPersist=60`（socket 在 `$TMPDIR/pire-<hash>.sock`），
+第一次调用建立连接，之后每次工具调用跳过 TCP/认证握手：实测容器上 **0.15–0.19s → 0.01–0.02s/次**。
+`PI_REMOTE_EXEC_SSH_ARGS` 里自带 `-o ControlMaster=...` 时以用户参数为准（OpenSSH 先出现的选项生效）。
+
+### 文件操作（read / write / edit）
+
+`read` / `write` / `edit` 同样用 pi 自家工厂重建 + 注入远端 Operations，全部只用 **POSIX 可移植原语**
+（`cat`、`mkdir -p`、`test -r/-w/-e`、`head -c`），busybox 自带 → 远端零部署：
+- 读：`cat <path>` 直接捕获原始字节（无 PTY，字节不转换）
+- 写：本地经 stdin 管道送入，远端 `cat > <path>`（字节精确，含 CRLF / 二进制）
+- 存在性/权限：`test -e/-r/-w`，失败按 Node 语义抛带 `.code` 的错（`ENOENT`/`EACCES`/`EISDIR`），
+  `edit` 工具据此显示 `Error code: ENOENT`
+- 路径：`PI_REMOTE_EXEC_PATH_MAP` 同时作用于文件路径与 cwd
+- 注：`createReadStream` 未实现（pi 自动退回 `readFile`，输出一致，仅少流式内存优化）；
+  `detectImageMimeType` 仅对图片扩展名做远端嗅探以省掉每次文本读的额外往返
 
 ### musl / 精简镜像（Alpine 等）注意
 
-命令默认由远端账户的**登录 shell** 解释。在 Alpine/musl 这类精简镜像上，登录 shell 是 busybox `ash`，
+在 Alpine/musl 这类精简镜像上，登录 shell 是 busybox `ash`，
 **不支持 bash 专有语法**（数组 `a=(...)`、`[[ ]]`、进程替换 `<(...)`、`{1..3}` 展开等），pi 的 `bash`
 工具若敲出这类语法会报 `syntax error`。常用 POSIX 工具（ls/grep/find/sed/awk/tar…）busybox 都自带，不受影响。
 
-两种解法：
-1. **远端装 bash**（Alpine：`apk add bash`，musl 上有官方编译的 bash），并设 `PI_REMOTE_EXEC_SHELL=bash`——扩展会改用 `bash -c '<command>'` 执行，获得完整 bash 语义；
-2. 仅用 POSIX 兼容命令，则无需任何配置。
+解法：**远端装 bash**（Alpine：`apk add bash`），扩展会自动探测到并改用 `bash -c '<command>'`；
+`read`/`write`/`edit` 的 shell 脚本是纯 POSIX，无 bash 也能工作（已在卸掉 bash 的容器上验证）。
 
-已在 `alpine:3.20`（musl）容器实测：默认 ash 下 `a=(10 20 30)` 报 `syntax error`；`PI_REMOTE_EXEC_SHELL=bash` 后数组/`[[ ]]`/`${v//x/Z}` 全部正常。
+已在 `alpine:3.20`（musl）容器实测：装有 bash 时自动使用 bash（数组/`[[ ]]`/`${v//x/Z}` 全过）；
+卸掉 bash 后探测到 `hasBash=false` 并回落到 ash，文件操作 12 项检查仍全绿。
 
 ## 使用
 
@@ -86,8 +111,8 @@ mkdir -p ~/.pi/agent/extensions/pi-remote-exec
 - [x] **M0 架构验证**：Operations 缝、同名覆盖、prompt/渲染器零漂移、cwd 传递——全部在 pi 源码核实
 - [x] **M1 bash 远端执行**：`createRemoteBashOperations`（SSH 流式 + exit code + timeout/abort），独立冒烟测试通过
 - [x] **musl 容器验收**：`alpine:3.20` 临时容器（sshd，端口映射，tmpfs）实测命令落在容器 CPU；补 `remoteShell` 选项解决 busybox ash 不兼容 bash 语法的问题
-- [ ] **M2** `read` / `write` / `edit` 远端 Operations（同一模式）
-- [ ] **M3** cwd/env 持久会话（ControlMaster）、`codemode`、路径映射增强
+- [x] **M2 `read` / `write` / `edit` 远端 Operations**：纯 POSIX 原语零部署实现、字节精确、带 `.code` 的错误、路径映射、能力探测自动选 bash、ControlMaster 连接复用；12 项文件操作端到端检查 + 35 项零感知元数据一致性检查在 musl 容器通过
+- [ ] **M3** `find`/`grep`/`ls`、`codemode`、Windows/PowerShell 文件后端、持久 helper 协议
 - [ ] 真机 B 验收：agent 在 pi 里敲命令，确认落在 B 的 CPU
 
 ## 开发
@@ -95,7 +120,9 @@ mkdir -p ~/.pi/agent/extensions/pi-remote-exec
 ```bash
 npm install          # 仅装 typescript / @types/node（运行期零依赖）
 npm run typecheck    # tsc --noEmit
-npm run smoke        # 独立冒烟测试 createRemoteBashOperations（默认打 localhost）
+npm run smoke        # bash 工具远端冒烟测试（默认打 localhost）
+npm run smoke:file   # read/write/edit 端到端冒烟（走 pi 真实工具定义）
+npm run smoke:ext    # 扩展注册 + 零感知元数据一致性检查 + 端到端执行
 ```
 
 参考 [agentline](https://github.com/mybilibili-project/agentline) 验证过的「工具执行位置与会话位置解耦」路线，把方向反过来：**本地大脑 + 远端手脚**。
