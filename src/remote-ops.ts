@@ -214,6 +214,8 @@ export interface RemoteCapabilities {
 	loginShell: string;
 	/** Whether `bash` is available on the remote PATH. */
 	hasBash: boolean;
+	/** Whether `rg` (ripgrep) is available on the remote PATH (needed by the remote grep tool). */
+	hasRg: boolean;
 	/** Whether the remote answered the PowerShell marker probe. */
 	hasPowerShell: boolean;
 	/** File-operations backend chosen for this remote. */
@@ -241,6 +243,22 @@ export function runPowerShell(
 	return runRemote(config, command, options);
 }
 
+/** PowerShell marker probe: answers whether the remote runs PowerShell and has rg. */
+async function probePowerShell(config: RemoteExecConfig): Promise<{ hasRg: boolean } | null> {
+	try {
+		const script = [
+			`[Console]::Out.Write('PIREMOTE_PS_OK')`,
+			`if (Get-Command rg -ErrorAction SilentlyContinue) { [Console]::Out.Write("\\nrg=yes") } else { [Console]::Out.Write("\\nrg=no") }`,
+		].join("\n");
+		const marker = await runPowerShell(config, script, { timeout: 15 });
+		const out = marker.stdout.toString("utf8");
+		if (!out.includes("PIREMOTE_PS_OK")) return null;
+		return { hasRg: /(?:^|\n)rg=yes\s*$/m.test(out) };
+	} catch {
+		return null;
+	}
+}
+
 const probeCache = new WeakMap<RemoteExecConfig, Promise<RemoteCapabilities>>();
 
 /** Probe the remote once per config and cache the result (invisible to the agent). */
@@ -254,37 +272,32 @@ export function probeCapabilities(config: RemoteExecConfig): Promise<RemoteCapab
 				`printf 'shell=%s\\n' "\${SHELL:-$0}"`,
 				`b=$(command -v bash 2>/dev/null || true)`,
 				`printf 'bash=%s\\n' "$b"`,
+				`r=$(command -v rg 2>/dev/null || true)`,
+				`printf 'rg=%s\\n' "$r"`,
 			].join("\n");
 			const result = await runRemote(config, script, { timeout: 15 });
 			const out = result.stdout.toString("utf8");
 			const field = (name: string) => new RegExp(`^${name}=(.*)$`, "m").exec(out)?.[1]?.trim() ?? "";
-			let os = field("os") || "unknown";
+			const os = field("os") || "unknown";
 			const loginShell = field("shell");
 			const hasBash = field("bash").length > 0;
+			const hasRg = field("rg").length > 0;
 
 			if (os === "unknown") {
 				// POSIX probe produced nothing usable — likely native Windows (cmd/PowerShell).
-				try {
-					const marker = await runPowerShell(config, `[Console]::Out.Write('PIREMOTE_PS_OK')`, { timeout: 15 });
-					if (marker.stdout.toString("utf8").includes("PIREMOTE_PS_OK")) {
-						return { os: "Windows", loginShell, hasBash, hasPowerShell: true, backend: "powershell" };
-					}
-				} catch {
-					// fall through to unknown
+				const marker = await probePowerShell(config);
+				if (marker) {
+					return { os: "Windows", loginShell, hasBash, hasRg: marker.hasRg, hasPowerShell: true, backend: "powershell" };
 				}
 			}
-			return { os, loginShell, hasBash, hasPowerShell: false, backend: "posix" };
+			return { os, loginShell, hasBash, hasRg, hasPowerShell: false, backend: "posix" };
 		} catch {
 			// The POSIX probe itself failed to run (e.g. Windows cmd shell rejects it).
-			try {
-				const marker = await runPowerShell(config, `[Console]::Out.Write('PIREMOTE_PS_OK')`, { timeout: 15 });
-				if (marker.stdout.toString("utf8").includes("PIREMOTE_PS_OK")) {
-					return { os: "Windows", loginShell: "", hasBash: false, hasPowerShell: true, backend: "powershell" };
-				}
-			} catch {
-				// ignore
+			const marker = await probePowerShell(config);
+			if (marker) {
+				return { os: "Windows", loginShell: "", hasBash: false, hasRg: marker.hasRg, hasPowerShell: true, backend: "powershell" };
 			}
-			return { os: "unknown", loginShell: "", hasBash: false, hasPowerShell: false, backend: "posix" };
+			return { os: "unknown", loginShell: "", hasBash: false, hasRg: false, hasPowerShell: false, backend: "posix" };
 		}
 	})();
 	probeCache.set(config, promise);

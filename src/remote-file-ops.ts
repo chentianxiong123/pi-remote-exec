@@ -372,10 +372,14 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 			return false;
 		},
 		stat: async (absolutePath) => {
-			if (lastListing && absolutePath.startsWith(lastListing.dir.replace(/\/+$/, "") + "/")) {
-				const name = absolutePath.slice(lastListing.dir.replace(/\/+$/, "").length + 1);
-				const cached = lastListing.isDir.get(name);
-				if (cached !== undefined) return { isDirectory: () => cached };
+			if (lastListing) {
+				const dirBase = lastListing.dir.replace(/[\\/]+$/, "");
+				const sep = absolutePath[dirBase.length];
+				if (absolutePath.startsWith(dirBase) && (sep === "/" || sep === "\\")) {
+					const name = absolutePath.slice(dirBase.length + 1);
+					const cached = lastListing.isDir.get(name);
+					if (cached !== undefined) return { isDirectory: () => cached };
+				}
 			}
 			const isDir = (await isPs(config)) ? await psStat(absolutePath) : await posixStat(absolutePath);
 			return { isDirectory: () => isDir };

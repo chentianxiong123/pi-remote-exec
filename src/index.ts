@@ -39,7 +39,7 @@ import {
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
 import { createRemoteGrepDefinition } from "./remote-grep.ts";
-import { createRemoteBashOperations, type RemoteExecConfig } from "./remote-ops.ts";
+import { createRemoteBashOperations, probeCapabilities, type RemoteExecConfig } from "./remote-ops.ts";
 
 function loadConfig(): RemoteExecConfig | null {
 	const host = process.env.PI_REMOTE_EXEC_HOST?.trim();
@@ -111,10 +111,24 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
-		if (config) {
-			ctx.ui.notify(`pi-remote-exec: bash/read/write/edit/ls/find/grep → ${config.host}`, "info");
-		} else {
+		if (!config) {
 			ctx.ui.notify("pi-remote-exec: PI_REMOTE_EXEC_HOST not set — tools stay local.", "warning");
+			return;
+		}
+		// Probe the remote once and report what the agent's tools will actually use.
+		const caps = await probeCapabilities(config);
+		const backend = config.backend && config.backend !== "auto" ? config.backend : caps.backend;
+		const shell = caps.hasBash ? "bash" : caps.loginShell || "login";
+		const rg = caps.hasRg ? "rg" : "no-rg";
+		ctx.ui.notify(
+			`pi-remote-exec: bash/read/write/edit/ls/find/grep → ${config.host} [os=${caps.os} shell=${shell} backend=${backend} ${rg}]`,
+			"info",
+		);
+		if (!caps.hasRg) {
+			ctx.ui.notify(
+				`pi-remote-exec: ripgrep (rg) not found on ${config.host} — the remote grep tool needs it.`,
+				"warning",
+			);
 		}
 	});
 }

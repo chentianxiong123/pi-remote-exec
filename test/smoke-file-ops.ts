@@ -314,6 +314,33 @@ async function main() {
 	const mr = await readTool.execute("t16", { path: "multi.txt" }, undefined, undefined, ctx);
 	expect(textOf(mr).includes("ONE") && textOf(mr).includes("FOUR") && textOf(mr).includes("two"), "multi-block edit applied", textOf(mr));
 
+	console.log(`\n=== EACCES (permission denied) ===`);
+	await writeTool.execute("t17", { path: "locked.txt", content: "secret\n" }, undefined, undefined, ctx);
+	await bashOps.exec("chmod 000 locked.txt", "/pi-work", { onData: () => {} });
+	let readDenied = "";
+	try {
+		await readTool.execute("t18", { path: "locked.txt" }, undefined, undefined, ctx);
+		fail("read on chmod 000 file errors", "read did not throw");
+	} catch (e) {
+		readDenied = e instanceof Error ? e.message : String(e);
+	}
+	expect(readDenied.includes("EACCES"), "read on unreadable file throws EACCES", readDenied);
+	let editDenied = "";
+	try {
+		await editTool.execute("t19", { path: "locked.txt", edits: [{ oldText: "secret", newText: "x" }] }, undefined, undefined, ctx);
+		fail("edit on chmod 000 file errors", "edit did not throw");
+	} catch (e) {
+		editDenied = e instanceof Error ? e.message : String(e);
+	}
+	expect(editDenied.includes("EACCES"), "edit on unwritable file reports EACCES", editDenied);
+	await bashOps.exec("chmod 644 locked.txt", "/pi-work", { onData: () => {} });
+
+	console.log(`\n=== large file round-trip ===`);
+	const bigContent = ("0123456789abcdef".repeat(64) + "\n").repeat(200); // ~234KB
+	await writeTool.execute("t20", { path: "big.txt", content: bigContent }, undefined, undefined, ctx);
+	const bigBuf = await readOps.readFile("/pi-work/big.txt");
+	expect(bigBuf.equals(Buffer.from(bigContent, "utf8")), "large file (234KB) round-trips byte-exact", `len=${bigBuf.length}`);
+
 	console.log(`\n=== error handling ===`);
 	let missingMsg = "";
 	try {

@@ -38,13 +38,15 @@ if (process.env.PIREMOTE_TEST_PWSH) process.env.PI_REMOTE_EXEC_POWERSHELL = proc
 type Registered = { definition: any };
 const registered = new Map<string, Registered>();
 const events: string[] = [];
+const handlers = new Map<string, any>();
 const pi = {
 	registerTool(tool: any) {
 		// pi's registerTool stores the ToolDefinition object (definition === tool).
 		registered.set(tool.name, { definition: tool });
 	},
-	on(event: string, _handler: any) {
+	on(event: string, handler: any) {
 		events.push(event);
+		handlers.set(event, handler);
 	},
 } as any;
 
@@ -124,5 +126,20 @@ expect(JSON.stringify(w).includes("Successfully wrote to ext.txt"), "registered 
 const r = await readDef.execute("e2", { path: "ext.txt" }, undefined, undefined, ctx);
 const text = r?.content?.map((b: any) => (b.type === "text" ? b.text : "")).join("") ?? "";
 expect(text.includes("via registered tool"), "registered read executes remotely", text);
+
+console.log("=== session_start capability report ===");
+const notifications: { msg: string; level: string }[] = [];
+const fakeCtx = { cwd, ui: { notify: (msg: string, level: string) => notifications.push({ msg, level }) } } as any;
+const sessionStart = handlers.get("session_start");
+expect(typeof sessionStart === "function", "session_start handler exists");
+await sessionStart({}, fakeCtx);
+const infoMsg = notifications.find((n) => n.msg.includes("bash/read/write/edit/ls/find/grep →"))?.msg ?? "";
+expect(
+	infoMsg.includes(`→ ${host}`) && /os=(Linux|Darwin)/.test(infoMsg) && infoMsg.includes(`backend=${process.env.PI_REMOTE_EXEC_BACKEND ?? "posix"}`),
+	"session_start reports host/os/backend",
+	JSON.stringify(notifications),
+);
+expect(infoMsg.includes(" rg]"), "session_start reports rg availability", infoMsg);
+expect(!notifications.some((n) => n.msg.includes("ripgrep (rg) not found")), "no rg warning when rg present (localhost has rg)");
 
 console.log(`\nALL EXTENSION SMOKE TESTS PASSED (${passed} checks)`);
