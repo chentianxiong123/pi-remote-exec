@@ -57,11 +57,11 @@ export function shellSplit(input: string): string[] {
 	return tokens;
 }
 
-/** Parse configuration from environment variables. Returns null when no host is configured. */
-export function loadConfig(env: NodeJS.ProcessEnv): RemoteExecConfig | null {
-	const host = env.PI_REMOTE_EXEC_HOST?.trim();
-	if (!host) return null;
+/** Optional settings parsed from the environment (everything except the host). */
+export type RemoteExecOptions = Omit<RemoteExecConfig, "host">;
 
+/** Parse everything except the SSH destination (so --remote-exec / `/remote-exec on <host>` can reuse it). */
+export function loadOptions(env: NodeJS.ProcessEnv): RemoteExecOptions {
 	const rawArgs = env.PI_REMOTE_EXEC_SSH_ARGS?.trim();
 	const sshArgs = rawArgs ? shellSplit(rawArgs) : undefined;
 
@@ -87,7 +87,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): RemoteExecConfig | null {
 	const powershellPath = env.PI_REMOTE_EXEC_POWERSHELL?.trim() || undefined;
 
 	return {
-		host,
 		sshArgs,
 		pathMap: pathMap.length > 0 ? pathMap : undefined,
 		remoteShell,
@@ -95,4 +94,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): RemoteExecConfig | null {
 		backend,
 		powershellPath,
 	};
+}
+
+/** Parse full configuration from environment variables. Returns null when no host is configured. */
+export function loadConfig(env: NodeJS.ProcessEnv): RemoteExecConfig | null {
+	const host = env.PI_REMOTE_EXEC_HOST?.trim();
+	if (!host) return null;
+	return { host, ...loadOptions(env) };
 }

@@ -34,7 +34,7 @@ const sshArgList = [
 const sshArgs = sshArgList.join(" ");
 const E2E_DIR = "/tmp/pi-e2e-work";
 
-type Scenario = "basic" | "codemode";
+type Scenario = "basic" | "codemode" | "rpc";
 type ExtensionMode = "flag" | "discovered";
 
 /** Mock OpenAI chat-completions server driven by a tiny scripted scenario. */
@@ -115,6 +115,13 @@ function startMockLlm(scenario: Scenario, marker: string) {
 				return answer(`E2E_DONE tool_output=${out.replace(/\s+/g, " ").slice(0, 400)}`);
 			}
 
+			if (scenario === "rpc") {
+				if (toolMsgs.length === 0) {
+					return toolCall("bash", { command: `echo ${marker} && hostname` }, "call_rpc_1");
+				}
+				return answer("RPC_DONE");
+			}
+
 			// codemode scenario: one script that uses the remote-backed tools.
 			if (toolMsgs.length === 0) {
 				const code = [
@@ -151,6 +158,7 @@ async function runPi(
 	marker: string,
 	extraArgs: string[],
 	extensionMode: ExtensionMode = "flag",
+	noHostEnv = false,
 ): Promise<{ result: RunResult; requests: any[] }> {
 	const llm = await startMockLlm(scenario, marker);
 	const agentDir = mkdtempSync(join(tmpdir(), "pire-e2e-agent-"));
@@ -176,14 +184,15 @@ async function runPi(
 		cpSync(join(process.cwd(), "package.json"), join(extDir, "package.json"));
 		cpSync(join(process.cwd(), "src"), join(extDir, "src"), { recursive: true });
 	}
-	const env = {
+	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		PI_CODING_AGENT_DIR: agentDir,
-		PI_REMOTE_EXEC_HOST: host,
 		PI_REMOTE_EXEC_SSH_ARGS: sshArgs,
 		PI_REMOTE_EXEC_PATH_MAP: `${process.cwd()}=${E2E_DIR}`,
 		PI_REMOTE_EXEC_SHELL: "login", // exercise the login-shell (busybox ash) path
 	};
+	if (!noHostEnv) env.PI_REMOTE_EXEC_HOST = host;
+	else delete env.PI_REMOTE_EXEC_HOST;
 	const result = await new Promise<RunResult>((resolve) => {
 		const child = spawn(
 			"pi",
@@ -244,10 +253,117 @@ function extractToolResults(stdout: string): string[] {
 	return texts;
 }
 
+function sshcRun(cmd: string): string {
+	return sshRun(cmd);
+}
+
 function sshRun(cmd: string): string {
 	return (
 		spawnSync("ssh", [...sshArgList, host, cmd], { encoding: "utf8" }).stdout ?? ""
 	).trim();
+}
+
+/** Run pi in RPC mode, enable remote execution via the /remote-exec slash command, then prompt. */
+async function runRpcManualToggle(marker: string) {
+	const llm = await startMockLlm("rpc", marker);
+	const agentDir = mkdtempSync(join(tmpdir(), "pire-e2e-agent-"));
+	mkdirSync(join(agentDir, "extensions"), { recursive: true });
+	writeFileSync(
+		join(agentDir, "models.json"),
+		JSON.stringify({
+			providers: {
+				mock: {
+					baseUrl: `http://127.0.0.1:${llm.port}/v1`,
+					api: "openai-completions",
+					apiKey: "mock-key",
+					models: [{ id: "mock-1", name: "Mock 1", input: ["text"], contextWindow: 128000, maxTokens: 4096 }],
+				},
+			},
+		}),
+	);
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		PI_CODING_AGENT_DIR: agentDir,
+		PI_REMOTE_EXEC_SSH_ARGS: sshArgs,
+		PI_REMOTE_EXEC_PATH_MAP: `${process.cwd()}=${E2E_DIR}`,
+		PI_REMOTE_EXEC_SHELL: "login",
+	};
+	// Inert by default: no host in env, activation only through the slash command.
+	delete env.PI_REMOTE_EXEC_HOST;
+	delete env.PI_REMOTE_EXEC_BACKEND;
+	delete env.PI_REMOTE_EXEC_POWERSHELL;
+
+	const child = spawn(
+		"pi",
+		[
+			"--agent-dir",
+			agentDir,
+			"-e",
+			join(process.cwd(), "src/index.ts"),
+			"--provider",
+			"mock",
+			"--model",
+			"mock-1",
+			"--mode",
+			"rpc",
+			"--no-session",
+			"--no-context-files",
+			"--no-skills",
+			"--no-prompt-templates",
+			"--no-mcp",
+			"--thinking",
+			"off",
+		],
+		{ cwd: process.cwd(), env, stdio: ["pipe", "pipe", "pipe"] },
+	);
+
+	const records: any[] = [];
+	let buffer = "";
+	let stderr = "";
+	child.stdout.on("data", (chunk) => {
+		buffer += chunk.toString();
+		let idx;
+		while ((idx = buffer.indexOf("\n")) >= 0) {
+			const line = buffer.slice(0, idx).replace(/\r$/, "");
+			buffer = buffer.slice(idx + 1);
+			if (!line.trim().startsWith("{")) continue;
+			try {
+				records.push(JSON.parse(line));
+			} catch {
+				// ignore non-JSON diagnostics
+			}
+		}
+	});
+	child.stderr.on("data", (c) => (stderr += c));
+
+	const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+	const waitFor = async (pred: () => boolean, ms = 45_000) => {
+		const start = Date.now();
+		while (Date.now() - start < ms) {
+			if (pred()) return true;
+			await sleep(50);
+		}
+		return false;
+	};
+
+	// 1) enable remote execution at runtime via the slash command
+	child.stdin.write(JSON.stringify({ id: "p1", type: "prompt", message: `/remote-exec on ${host}` }) + "\n");
+	const ok1 = await waitFor(() => records.some((r) => r.type === "response" && r.id === "p1"));
+	// 2) prompt the agent; the mock model calls the bash tool
+	if (ok1) {
+		child.stdin.write(JSON.stringify({ id: "p2", type: "prompt", message: "Verify remote execution." }) + "\n");
+		await waitFor(() => records.some((r) => r.type === "agent_settled"));
+	}
+	child.stdin.end();
+	const code = await new Promise<number | null>((resolve) => {
+		const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+		child.on("close", (c) => {
+			clearTimeout(timer);
+			resolve(c);
+		});
+	});
+	llm.close();
+	return { records, code, stderr, agentDir };
 }
 
 let passed = 0;
@@ -317,6 +433,48 @@ async function main() {
 		expect(all.includes("E2E_DONE"), "final answer rendered for discovered extension", all.slice(-400));
 	} finally {
 		rmSync(disc.result.agentDir, { recursive: true, force: true });
+	}
+
+	console.log(`\n=== scenario 4: --remote-exec <host> CLI flag (no env host) ===`);
+	const flagMarker = `PIREMOTE_FLAG_${Date.now()}`;
+	const flagged = await runPi("basic", flagMarker, ["--remote-exec", host], "flag", true);
+	try {
+		const flagToolText = extractToolResults(flagged.result.stdout).join("\n");
+		expect(flagged.result.code === 0, "pi --print --remote-exec exited 0", `code=${flagged.result.code} stderr=${flagged.result.stderr.slice(-800)}`);
+		expect(flagToolText.includes(flagMarker), "--remote-exec flag: bash ran remotely", flagToolText);
+		expect(Boolean(remoteHostname) && flagToolText.includes(remoteHostname), "--remote-exec flag: output has machine B hostname", `hn=${remoteHostname} toolText=${flagToolText}`);
+	} finally {
+		rmSync(flagged.result.agentDir, { recursive: true, force: true });
+	}
+
+	console.log(`\n=== scenario 5: /remote-exec on <host> toggled at runtime in RPC mode ===`);
+	sshcRun(`rm -rf ${E2E_DIR} && mkdir -p ${E2E_DIR}`);
+	const rpcMarker = `PIREMOTE_RPC_${Date.now()}`;
+	const rpc = await runRpcManualToggle(rpcMarker);
+	try {
+		const allRpc = rpc.records.map((r) => JSON.stringify(r)).join("\n");
+		const rpcToolTexts: string[] = [];
+		const visitRpc = (node: any) => {
+			if (!node || typeof node !== "object") return;
+			if (node.role === "toolResult") {
+				for (const c of node.content ?? []) if (c?.type === "text") rpcToolTexts.push(String(c.text ?? ""));
+			}
+			for (const v of Object.values(node)) visitRpc(v);
+		};
+		for (const r of rpc.records) visitRpc(r);
+		const rpcToolText = rpcToolTexts.join("\n");
+		const onResp = rpc.records.find((r) => r.type === "response" && r.id === "p1");
+		expect(Boolean(onResp && onResp.success === true && onResp.data?.disposition === "handled"), "/remote-exec on handled as extension command", JSON.stringify(onResp));
+		expect(
+			rpc.records.some((r) => r.type === "extension_ui_request" && r.method === "notify" && String(r.message ?? JSON.stringify(r)).includes("bash/read/write/edit/ls/find/grep →")),
+			"/remote-exec on emitted capability report notification",
+			allRpc.slice(-1200),
+		);
+		expect(rpcToolText.includes(rpcMarker), "runtime-enabled bash tool ran remotely", rpcToolText);
+		expect(Boolean(remoteHostname) && rpcToolText.includes(remoteHostname), "runtime-enabled output has machine B hostname", `hn=${remoteHostname} toolText=${rpcToolText}`);
+		expect(rpc.code === 0, "rpc pi exited cleanly on stdin EOF", `code=${rpc.code} stderr=${rpc.stderr.slice(-600)}`);
+	} finally {
+		rmSync(rpc.agentDir, { recursive: true, force: true });
 	}
 
 	console.log(`\nALL PI E2E INTEGRATION TESTS PASSED (${passed} checks)`);

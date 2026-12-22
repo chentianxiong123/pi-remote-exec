@@ -1,13 +1,16 @@
 /**
- * Zero-awareness check + end-to-end registration test for the extension entry point.
- *
- * Registers the extension against a fake pi API and asserts that the four remote-backed tools are
- * registered under the built-in names with byte-identical metadata (schema, description, prompt
- * snippet, guidelines, renderers) compared to pi's own local new-ing of the same factories.
- * Then executes the registered write/read tools against the remote host.
+ * Extension entry-point tests against a fake pi API:
+ *  - zero-awareness: registered tool metadata (schema/description/promptSnippet/guidelines/renderers)
+ *    is byte-identical to pi's own local factory output;
+ *  - activation: env/flag auto-start, `/remote-exec status|on|off` runtime toggling (off restores
+ *    local tools, on re-registers remote tools), inert by default when nothing is configured;
+ *  - end-to-end execution through the registered tools (remote + local restore).
  *
  * Usage: node test/smoke-extension.ts [ssh-target] [port]
  */
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	createBashToolDefinition,
 	createEditToolDefinition,
@@ -36,21 +39,36 @@ if (process.env.PIREMOTE_TEST_BACKEND) process.env.PI_REMOTE_EXEC_BACKEND = proc
 if (process.env.PIREMOTE_TEST_PWSH) process.env.PI_REMOTE_EXEC_POWERSHELL = process.env.PIREMOTE_TEST_PWSH;
 
 type Registered = { definition: any };
-const registered = new Map<string, Registered>();
-const events: string[] = [];
-const handlers = new Map<string, any>();
-const pi = {
-	registerTool(tool: any) {
-		// pi's registerTool stores the ToolDefinition object (definition === tool).
-		registered.set(tool.name, { definition: tool });
-	},
-	on(event: string, handler: any) {
-		events.push(event);
-		handlers.set(event, handler);
-	},
-} as any;
 
-extension(pi);
+function makeFakePi(flags: Record<string, unknown> = {}) {
+	const registered = new Map<string, Registered>();
+	const events: string[] = [];
+	const handlers = new Map<string, any>();
+	const commands = new Map<string, any>();
+	const declaredFlags = new Map<string, any>();
+	const flagValues = new Map<string, any>(Object.entries(flags));
+	const pi = {
+		registerTool(tool: any) {
+			// pi's registerTool stores the ToolDefinition object (definition === tool).
+			registered.set(tool.name, { definition: tool });
+		},
+		on(event: string, handler: any) {
+			events.push(event);
+			handlers.set(event, handler);
+		},
+		registerCommand(name: string, options: any) {
+			commands.set(name, options);
+		},
+		registerFlag(name: string, options: any) {
+			declaredFlags.set(name, options);
+			if (!flagValues.has(name)) flagValues.set(name, options.default);
+		},
+		getFlag(name: string) {
+			return flagValues.get(name);
+		},
+	} as any;
+	return { pi, registered, events, handlers, commands, declaredFlags };
+}
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -73,10 +91,31 @@ const locals: Record<string, any> = {
 	find: createFindToolDefinition(cwd),
 	grep: createGrepToolDefinition(cwd),
 };
+const toolNames = ["bash", "read", "write", "edit", "ls", "find", "grep"] as const;
+
+const notifications: { msg: string; level: string }[] = [];
+const fakeCtx = {
+	cwd,
+	ui: { notify: (msg: string, level: string) => notifications.push({ msg, level }) },
+} as any;
+const lastMsg = () => notifications[notifications.length - 1]?.msg ?? "";
+
+// ---------------------------------------------------------------------------------------------
+// 1. env-configured startup: registers remote tools via session_start
+// ---------------------------------------------------------------------------------------------
+const main = makeFakePi();
+extension(main.pi);
+expect(main.commands.has("remote-exec"), "command /remote-exec registered");
+expect(main.declaredFlags.has("remote-exec"), "flag --remote-exec registered");
+expect(main.events.includes("session_start") && main.events.includes("session_shutdown"), "lifecycle handlers registered");
+
+// Inert until session_start runs (activation happens there).
+expect(main.registered.size === 0, "no tools registered before session_start");
+await main.handlers.get("session_start")({}, fakeCtx);
 
 console.log("=== registered names & metadata parity ===");
-for (const name of ["bash", "read", "write", "edit"]) {
-	const def = registered.get(name)?.definition;
+for (const name of toolNames) {
+	const def = main.registered.get(name)?.definition;
 	expect(Boolean(def), `${name} registered`);
 	const local = locals[name];
 	for (const field of ["name", "label", "description", "promptSnippet", "promptGuidelines"]) {
@@ -92,54 +131,140 @@ for (const name of ["bash", "read", "write", "edit"]) {
 	);
 	expect(typeof def.renderCall === "function" && typeof def.renderResult === "function", `${name} renderers present`);
 }
-const lsDef = registered.get("ls")?.definition;
-expect(Boolean(lsDef), "ls registered (opt-in)");
-expect(lsDef.defaultActive === false, "ls defaultActive=false so the agent's visible toolset is unchanged");
-for (const field of ["name", "label", "description", "promptSnippet", "promptGuidelines"]) {
-	expect(JSON.stringify(lsDef[field]) === JSON.stringify(locals.ls[field]), `ls.${field} identical to built-in`);
+for (const name of ["ls", "find", "grep"]) {
+	expect(
+		main.registered.get(name)!.definition.defaultActive === false,
+		`${name} defaultActive=false so the agent's visible toolset is unchanged`,
+	);
 }
-expect(JSON.stringify(lsDef.parameters) === JSON.stringify(locals.ls.parameters), "ls.parameters schema identical");
-const findDef = registered.get("find")?.definition;
-expect(Boolean(findDef), "find registered (opt-in)");
-expect(findDef.defaultActive === false, "find defaultActive=false so the agent's visible toolset is unchanged");
-for (const field of ["name", "label", "description", "promptSnippet", "promptGuidelines"]) {
-	expect(JSON.stringify(findDef[field]) === JSON.stringify(locals.find[field]), `find.${field} identical to built-in`);
-}
-expect(JSON.stringify(findDef.parameters) === JSON.stringify(locals.find.parameters), "find.parameters schema identical");
-const grepDef = registered.get("grep")?.definition;
-expect(Boolean(grepDef), "grep registered (opt-in)");
-expect(grepDef.defaultActive === false, "grep defaultActive=false so the agent's visible toolset is unchanged");
-for (const field of ["name", "label", "description", "promptSnippet", "promptGuidelines"]) {
-	expect(JSON.stringify(grepDef[field]) === JSON.stringify(locals.grep[field]), `grep.${field} identical to built-in`);
-}
-expect(JSON.stringify(grepDef.parameters) === JSON.stringify(locals.grep.parameters), "grep.parameters schema identical");
-expect(typeof grepDef.renderCall === "function" && typeof grepDef.renderResult === "function", "grep renderers present");
-expect(events.includes("session_start"), "session_start handler registered");
-
-console.log("=== end-to-end through the registered remote tools ===");
-const ctx = { cwd } as any;
-const writeDef = registered.get("write")!.definition;
-const readDef = registered.get("read")!.definition;
-
-const w = await writeDef.execute("e1", { path: "ext.txt", content: "via registered tool\n" }, undefined, undefined, ctx);
-expect(JSON.stringify(w).includes("Successfully wrote to ext.txt"), "registered write executes remotely", JSON.stringify(w));
-const r = await readDef.execute("e2", { path: "ext.txt" }, undefined, undefined, ctx);
-const text = r?.content?.map((b: any) => (b.type === "text" ? b.text : "")).join("") ?? "";
-expect(text.includes("via registered tool"), "registered read executes remotely", text);
 
 console.log("=== session_start capability report ===");
-const notifications: { msg: string; level: string }[] = [];
-const fakeCtx = { cwd, ui: { notify: (msg: string, level: string) => notifications.push({ msg, level }) } } as any;
-const sessionStart = handlers.get("session_start");
-expect(typeof sessionStart === "function", "session_start handler exists");
-await sessionStart({}, fakeCtx);
 const infoMsg = notifications.find((n) => n.msg.includes("bash/read/write/edit/ls/find/grep →"))?.msg ?? "";
 expect(
-	infoMsg.includes(`→ ${host}`) && /os=(Linux|Darwin)/.test(infoMsg) && infoMsg.includes(`backend=${process.env.PI_REMOTE_EXEC_BACKEND ?? "posix"}`),
+	infoMsg.includes(`→ ${host}`) &&
+		/os=(Linux|Darwin)/.test(infoMsg) &&
+		infoMsg.includes(`backend=${process.env.PI_REMOTE_EXEC_BACKEND ?? "posix"}`),
 	"session_start reports host/os/backend",
 	JSON.stringify(notifications),
 );
 expect(infoMsg.includes(" rg]"), "session_start reports rg availability", infoMsg);
 expect(!notifications.some((n) => n.msg.includes("ripgrep (rg) not found")), "no rg warning when rg present (localhost has rg)");
+
+console.log("=== end-to-end through the registered remote tools ===");
+const writeDef = () => main.registered.get("write")!.definition;
+const readDef = () => main.registered.get("read")!.definition;
+const w = await writeDef().execute("e1", { path: "ext.txt", content: "via registered tool\n" }, undefined, undefined, fakeCtx);
+expect(JSON.stringify(w).includes("Successfully wrote to ext.txt"), "registered write executes remotely", JSON.stringify(w));
+const r = await readDef().execute("e2", { path: "ext.txt" }, undefined, undefined, fakeCtx);
+const textOf = (res: any) => res?.content?.map((b: any) => (b.type === "text" ? b.text : "")).join("") ?? "";
+expect(textOf(r).includes("via registered tool"), "registered read executes remotely", textOf(r));
+
+// ---------------------------------------------------------------------------------------------
+// 2. runtime toggle: /remote-exec off -> local tools; /remote-exec on <host> -> remote again
+// ---------------------------------------------------------------------------------------------
+console.log("=== /remote-exec off restores local tools ===");
+const runCommand = (args: string) => main.commands.get("remote-exec").handler(args, fakeCtx);
+await runCommand("off");
+expect(lastMsg().includes("OFF — tools are local again"), "off reports local restore", lastMsg());
+expect(main.registered.size === 7, "all seven definitions remain registered after off");
+const localDir = mkdtempSync(join(tmpdir(), "pire-local-"));
+try {
+	const localCtx = { cwd: localDir, ui: fakeCtx.ui } as any;
+	const lw = await writeDef().execute("l1", { path: "local.txt", content: "written locally\n" }, undefined, undefined, localCtx);
+	expect(JSON.stringify(lw).includes("Successfully wrote to local.txt"), "off: write reports success", JSON.stringify(lw));
+	expect(readFileSync(join(localDir, "local.txt"), "utf8") === "written locally\n", "off: write really hit the local filesystem");
+	expect(!existsSync(join(cwd, "local.txt")), "off: nothing written under the mapped remote path");
+	const lr = await readDef().execute("l2", { path: "local.txt" }, undefined, undefined, localCtx);
+	expect(textOf(lr).includes("written locally"), "off: read reads the local file", textOf(lr));
+} finally {
+	rmSync(localDir, { recursive: true, force: true });
+}
+notifications.length = 0;
+await runCommand("status");
+expect(lastMsg().includes("OFF — tools are local"), "status reports OFF", lastMsg());
+
+console.log("=== /remote-exec on <host> re-enables remote at runtime ===");
+notifications.length = 0;
+await runCommand("on localhost");
+const onMsg = notifications.find((n) => n.msg.includes("bash/read/write/edit/ls/find/grep →"))?.msg ?? "";
+expect(onMsg.includes("→ localhost"), "on reports the new remote host", JSON.stringify(notifications));
+const rw = await writeDef().execute("r1", { path: "ext.txt", content: "remote again\n" }, undefined, undefined, fakeCtx);
+expect(JSON.stringify(rw).includes("Successfully wrote to ext.txt"), "on: write succeeds", JSON.stringify(rw));
+const rr = await readDef().execute("r2", { path: "ext.txt" }, undefined, undefined, fakeCtx);
+expect(textOf(rr).includes("remote again"), "on: read returns remote content", textOf(rr));
+expect(!existsSync(join(cwd, "ext.txt")), "on: file is not on the local filesystem");
+
+// ---------------------------------------------------------------------------------------------
+// 3. inert by default: no env host, no flag -> nothing registered, silent
+// ---------------------------------------------------------------------------------------------
+console.log("=== inert by default (no env, no flag) ===");
+const savedEnv = {
+	host: process.env.PI_REMOTE_EXEC_HOST,
+	args: process.env.PI_REMOTE_EXEC_SSH_ARGS,
+	map: process.env.PI_REMOTE_EXEC_PATH_MAP,
+	shell: process.env.PI_REMOTE_EXEC_SHELL,
+	backend: process.env.PI_REMOTE_EXEC_BACKEND,
+	pwsh: process.env.PI_REMOTE_EXEC_POWERSHELL,
+};
+delete process.env.PI_REMOTE_EXEC_HOST;
+delete process.env.PI_REMOTE_EXEC_SSH_ARGS;
+delete process.env.PI_REMOTE_EXEC_PATH_MAP;
+delete process.env.PI_REMOTE_EXEC_SHELL;
+delete process.env.PI_REMOTE_EXEC_BACKEND;
+delete process.env.PI_REMOTE_EXEC_POWERSHELL;
+try {
+	const inert = makeFakePi();
+	extension(inert.pi);
+	const inertNotes: any[] = [];
+	await inert.handlers.get("session_start")(
+		{},
+		{ cwd, ui: { notify: (msg: string, level: string) => inertNotes.push({ msg, level }) } } as any,
+	);
+	expect(inert.registered.size === 0, "inert: no tools registered by default");
+	expect(inertNotes.length === 0, "inert: no notifications by default", JSON.stringify(inertNotes));
+	expect(inert.commands.has("remote-exec"), "inert: /remote-exec command still available");
+	const noHost = { cwd, ui: { notify: (msg: string, level: string) => inertNotes.push({ msg, level }) } } as any;
+	await inert.commands.get("remote-exec").handler("on", noHost);
+	expect(inertNotes.some((n) => n.msg.includes("Usage: /remote-exec on <user@host>")), "on without host shows usage");
+	expect(inert.registered.size === 0, "on without host registers nothing");
+} finally {
+	if (savedEnv.host !== undefined) process.env.PI_REMOTE_EXEC_HOST = savedEnv.host;
+	if (savedEnv.args !== undefined) process.env.PI_REMOTE_EXEC_SSH_ARGS = savedEnv.args;
+	if (savedEnv.map !== undefined) process.env.PI_REMOTE_EXEC_PATH_MAP = savedEnv.map;
+	if (savedEnv.shell !== undefined) process.env.PI_REMOTE_EXEC_SHELL = savedEnv.shell;
+	if (savedEnv.backend !== undefined) process.env.PI_REMOTE_EXEC_BACKEND = savedEnv.backend;
+	if (savedEnv.pwsh !== undefined) process.env.PI_REMOTE_EXEC_POWERSHELL = savedEnv.pwsh;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 4. `--remote-exec <host>` flag activates at session_start; env (without HOST) supplies the rest
+// ---------------------------------------------------------------------------------------------
+console.log("=== --remote-exec flag activation (env has no host) ===");
+const savedHost = process.env.PI_REMOTE_EXEC_HOST;
+delete process.env.PI_REMOTE_EXEC_HOST;
+try {
+	const flagged = makeFakePi({ "remote-exec": "localhost" });
+	extension(flagged.pi);
+	const flagNotes: any[] = [];
+	await flagged.handlers.get("session_start")(
+		{},
+		{ cwd, ui: { notify: (msg: string, level: string) => flagNotes.push({ msg, level }) } } as any,
+	);
+	expect(flagged.registered.size === 7, "flag: all seven tools registered", `size=${flagged.registered.size}`);
+	expect(
+		flagNotes.some((n) => n.msg.includes("→ localhost")),
+		"flag: report names the flag host",
+		JSON.stringify(flagNotes),
+	);
+	// Env options (SSH_ARGS/PATH_MAP) must still apply when the host came from the flag.
+	const fw = await flagged.registered
+		.get("write")!
+		.definition.execute("f1", { path: "flag.txt", content: "flag-mode remote\n" }, undefined, undefined, fakeCtx);
+	expect(JSON.stringify(fw).includes("Successfully wrote to flag.txt"), "flag: write works via env SSH_ARGS + PATH_MAP", JSON.stringify(fw));
+	const fr = await flagged.registered.get("read")!.definition.execute("f2", { path: "flag.txt" }, undefined, undefined, fakeCtx);
+	expect(textOf(fr).includes("flag-mode remote"), "flag: read confirms remote write", textOf(fr));
+} finally {
+	if (savedHost !== undefined) process.env.PI_REMOTE_EXEC_HOST = savedHost;
+}
 
 console.log(`\nALL EXTENSION SMOKE TESTS PASSED (${passed} checks)`);

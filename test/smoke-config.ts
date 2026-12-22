@@ -2,7 +2,7 @@
  * Pure unit tests for env config parsing (no SSH, no pi runtime needed).
  * Usage: node test/smoke-config.ts
  */
-import { loadConfig, shellSplit } from "../src/config.ts";
+import { loadConfig, loadOptions, shellSplit } from "../src/config.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -62,5 +62,11 @@ const login = loadConfig({ PI_REMOTE_EXEC_HOST: "h", PI_REMOTE_EXEC_SHELL: "logi
 expect(login.remoteShell === undefined && login.autoShell === false, "SHELL=login disables autoShell");
 const badBackend = loadConfig({ PI_REMOTE_EXEC_HOST: "h", PI_REMOTE_EXEC_BACKEND: "weird" })!;
 expect(badBackend.backend === undefined, "unknown backend ignored (falls back to auto)");
+
+const optsNoHost = loadOptions({ PI_REMOTE_EXEC_SSH_ARGS: "-p 2222", PI_REMOTE_EXEC_PATH_MAP: "/a=/b" });
+expect(
+	eq(optsNoHost.sshArgs, ["-p", "2222"]) && eq(optsNoHost.pathMap, [["/a", "/b"]]),
+	"loadOptions works without a host (used by --remote-exec / /remote-exec on)",
+);
 
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);

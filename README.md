@@ -45,7 +45,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 
 `abort` / `timeout` 以 pi 内置约定的 `Error("aborted")` / `Error("timeout:<s>")` 抛出，信号终止按 `128+signal` 上报，与本地实现语义对齐。
 
-## 配置（环境变量）
+## 配置（环境变量；可选，也可由 `/remote-exec on` / `--remote-exec` 提供 host）
 
 | 变量 | 说明 | 示例 |
 |---|---|---|
@@ -56,7 +56,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 | `PI_REMOTE_EXEC_BACKEND` | 可选。文件操作后端：`auto`（默认，探测）\|`posix`\|`powershell` | `powershell` |
 | `PI_REMOTE_EXEC_POWERSHELL` | 可选。远端 PowerShell 可执行名/路径（默认 `powershell`） | `powershell.exe` |
 
-未设置 `PI_REMOTE_EXEC_HOST` 时扩展不注册任何工具，`bash`/`read`/`write`/`edit` 保持内置本地行为（安全降级）。
+默认（未设 `PI_REMOTE_EXEC_HOST`、未传 `--remote-exec`、未执行 `/remote-exec on`）扩展不注册任何工具，保持内置本地行为——**默认惰性、手动开启**。
 
 ### 能力探测（对 agent 不可见）
 
@@ -106,18 +106,39 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 已在 `alpine:3.20`（musl）容器实测：装有 bash 时自动使用 bash（数组/`[[ ]]`/`${v//x/Z}` 全过）；
 卸掉 bash 后探测到 `hasBash=false` 并回落到 ash，文件操作检查仍全绿。
 
-## 使用
+## 使用（默认不启用，手动开启）
 
-远端机器只需跑着 `sshd`，**无需安装任何 daemon / 运行时**。
+远端机器只需跑着 `sshd`（`read`/`write`/`edit`/`ls`/`find`），**无需安装任何 daemon / 运行时**。
+扩展装好后**默认完全惰性**：不注册任何工具、不改动任何行为、不打扰会话；只有手动开启才会接管。
+
+pi 扩展的加载形式（都支持）：
+
+| 形式 | 说明 |
+|---|---|
+| 全局自动发现 | 把 `package.json` + `src/` 放进 `~/.pi/agent/extensions/pi-remote-exec/`（`package.json` 的 `pi.extensions` manifest + `/reload` 热重载） |
+| 项目本地 | `.pi/extensions/pi-remote-exec/`（只在该项目生效） |
+| 单次加载 | `pi -e /path/to/pi-remote-exec/src/index.ts`（不改任何配置） |
+| 包安装 | `pi install ./pi-remote-exec`（或 git/npm 源），`pi config` 里可按包开关 |
+
+**开启远程执行的几种手动方式**（任选其一，按会话生效、不写盘）：
 
 ```bash
-# 方式一：临时加载（快速验证）
-PI_REMOTE_EXEC_HOST=user@remote-host pi -e /path/to/pi-remote-exec/src/index.ts
+# 1) 会话内随时开关（推荐交互使用）
+/remote-exec on user@host [ssh args...]     # 立即接管 7 个工具并探测报告
+/remote-exec status                          # 查看当前状态（含 os/shell/backend/rg）
+/remote-exec off                             # 恢复本地内置工具 + 关闭 ssh master
 
-# 方式二：装为全局扩展（自动发现 + /reload 热重载）
-mkdir -p ~/.pi/agent/extensions/pi-remote-exec
-# 把 src/ 与 package.json 放进去（或 symlink 本仓库）
+# 2) 仅本次启动开启（命令行 flag，替换 env 的 HOST）
+pi --remote-exec user@host
+
+# 3) 环境变量启动时开启（适合脚本/测试）
+PI_REMOTE_EXEC_HOST=user@host pi
+PI_REMOTE_EXEC_HOST=user@host pi -e /path/to/pi-remote-exec/src/index.ts
 ```
+
+`/remote-exec on <host> [ssh args...]` 里的额外参数会作为 ssh 参数（覆盖 `PI_REMOTE_EXEC_SSH_ARGS`），
+其余设置（`PI_REMOTE_EXEC_PATH_MAP` / `_SHELL` / `_BACKEND` / `_POWERSHELL`）仍从环境读取。
+`off` 会用 pi 自家工厂重新注册不带远端 operations 的同名定义，工具行为与内置完全一致，并 `ssh -O exit` 关闭连接复用。
 
 ### `grep` 远端化（execute 覆盖，按 pi 文档指引）
 
@@ -151,6 +172,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **Windows/PowerShell 数据面后端**：`powershell -EncodedCommand` + .NET API 实现 read/write/edit/ls；自动探测 Windows 或 `PI_REMOTE_EXEC_BACKEND=powershell` 强制；脚本经 ssh→pwsh 7.7.1 跑通全部 62 项检查（真机 Windows 待验收）
 - [x] **grep 远端化**（execute 覆盖，保持元数据零漂移）：远端 `rg --json` + pi 同款解析/格式化；POSIX（流式 + 提前 kill）与 PowerShell（`& rg @a`）双后端均可用；文件检查 53 项 + 扩展检查 64 项双后端全绿
 - [x] **自动发现加载验证**：扩展拷进 `<agent-dir>/extensions/pi-remote-exec/`（package.json manifest），pi 不传 `-e` 自动加载并远端执行成功（场景 ③）
+- [x] **手动开关**：默认惰性；`/remote-exec on <host> / off / status` 运行时切换（RPC 实测真实 pi 进程内生效）；`--remote-exec <host>` CLI flag（真实 pi 实测）；`off` 恢复本地工具；env 选项在 flag/command 提供 host 时仍生效
 - [ ] **M3** 真机 Windows 验收、持久 helper 协议
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
 - [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）
