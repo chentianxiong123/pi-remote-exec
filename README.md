@@ -4,7 +4,7 @@
 
 ## 是什么
 
-pi 会话（大脑 / system / 上下文）留在本地，但 `bash` / `read` / `write` / `edit` 的**真实执行**落到远端机器：真实 fork/exec、真实文件系统与网络。
+pi 会话（大脑 / system / 上下文）留在本地，但 `bash` / `read` / `write` / `edit`（以及可选启用的 `ls`）的**真实执行**落到远端机器：真实 fork/exec、真实文件系统与网络。
 
 agent 以为自己在调本地工具，实际每条命令都落在远端的 CPU 上。
 
@@ -91,7 +91,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 `read`/`write`/`edit` 的 shell 脚本是纯 POSIX，无 bash 也能工作（已在卸掉 bash 的容器上验证）。
 
 已在 `alpine:3.20`（musl）容器实测：装有 bash 时自动使用 bash（数组/`[[ ]]`/`${v//x/Z}` 全过）；
-卸掉 bash 后探测到 `hasBash=false` 并回落到 ash，文件操作 12 项检查仍全绿。
+卸掉 bash 后探测到 `hasBash=false` 并回落到 ash，文件操作 19 项检查仍全绿。
 
 ## 使用
 
@@ -106,13 +106,19 @@ mkdir -p ~/.pi/agent/extensions/pi-remote-exec
 # 把 src/ 与 package.json 放进去（或 symlink 本仓库）
 ```
 
+## 已知边界（pi 自身 seam 的限制）
+
+- **`grep` / `find`**：pi 的这两个工具在 `execute()` 里直接 `spawn` 本地的 `ripgrep` / `fd`（`ensureTool("rg")` 自动下载），`GrepOperations` 只有 `isDirectory`，`FindOperations` 只有 `exists`/`glob`——**搜索进程本身没有远端 seam**（pi 源码注释原文：*"The search always runs the local ripgrep; to search a remote system, override the tool's execute()."*）。要远端化必须重写 `execute()`（或做 `rg`/`fd` 的 PATH 转发 shim，并承担远端需装 rg/fd 的部署），与「零漂移」冲突，故暂未纳入；不影响默认激活的四个工具。
+- **Windows 原生远端**：当前实现全部是 POSIX shell 原语（busybox/GNU/BSD/macOS 通用）。原生 Windows 的 OpenSSH 默认是 cmd/PowerShell，没有 POSIX userland——数据面（read/write/edit/ls）需要另写 PowerShell 后端（系统自带、零部署），命令面 `bash` 契约则依赖 WSL/Git Bash 等 POSIX 层或按平台配对（Windows 脑→PowerShell 工具）。能力探测已留出 `os` 字段作为后续按平台选后端的入口。
+
 ## 里程碑
 
 - [x] **M0 架构验证**：Operations 缝、同名覆盖、prompt/渲染器零漂移、cwd 传递——全部在 pi 源码核实
 - [x] **M1 bash 远端执行**：`createRemoteBashOperations`（SSH 流式 + exit code + timeout/abort），独立冒烟测试通过
 - [x] **musl 容器验收**：`alpine:3.20` 临时容器（sshd，端口映射，tmpfs）实测命令落在容器 CPU；补 `remoteShell` 选项解决 busybox ash 不兼容 bash 语法的问题
-- [x] **M2 `read` / `write` / `edit` 远端 Operations**：纯 POSIX 原语零部署实现、字节精确、带 `.code` 的错误、路径映射、能力探测自动选 bash、ControlMaster 连接复用；12 项文件操作端到端检查 + 35 项零感知元数据一致性检查在 musl 容器通过
-- [ ] **M3** `find`/`grep`/`ls`、`codemode`、Windows/PowerShell 文件后端、持久 helper 协议
+- [x] **M2 `read` / `write` / `edit` 远端 Operations**：纯 POSIX 原语零部署实现、字节精确、带 `.code` 的错误、路径映射、能力探测自动选 bash、ControlMaster 连接复用；19 项文件操作端到端检查 + 43 项零感知元数据一致性检查在 musl 容器通过
+- [x] **ls 远端 Operations**（opt-in，`defaultActive: false`）：`test -e`/`test -d`/`ls -1Ap` + 条目类型缓存
+- [ ] **M3** Windows/PowerShell 文件后端、`rg`/`fd` 转发或 grep/find 远端 execute、`codemode`、持久 helper 协议
 - [ ] 真机 B 验收：agent 在 pi 里敲命令，确认落在 B 的 CPU
 
 ## 开发
@@ -121,7 +127,7 @@ mkdir -p ~/.pi/agent/extensions/pi-remote-exec
 npm install          # 仅装 typescript / @types/node（运行期零依赖）
 npm run typecheck    # tsc --noEmit
 npm run smoke        # bash 工具远端冒烟测试（默认打 localhost）
-npm run smoke:file   # read/write/edit 端到端冒烟（走 pi 真实工具定义）
+npm run smoke:file   # read/write/edit/ls 端到端冒烟（走 pi 真实工具定义）
 npm run smoke:ext    # 扩展注册 + 零感知元数据一致性检查 + 端到端执行
 ```
 

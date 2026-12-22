@@ -10,7 +10,8 @@
  *  - Registering under the same name replaces the built-in tool wholesale (pi merges extension
  *    tools over base tools by name in the tool registry and prompt metadata).
  *
- * Scope: bash + read + write + edit. find/grep/ls/codemode follow the same pattern.
+ * Scope: bash + read + write + edit + ls (opt-in). grep/find run local ripgrep/fd in pi and
+ * have no remote seam in their operations (see README).
  *
  * Config (env):
  *   PI_REMOTE_EXEC_HOST        ssh destination, e.g. "user@host" or an ssh config alias (required)
@@ -22,12 +23,14 @@
 import {
 	createBashToolDefinition,
 	createEditToolDefinition,
+	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import {
 	createRemoteEditOperations,
+	createRemoteLsOperations,
 	createRemoteReadOperations,
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
@@ -77,11 +80,18 @@ export default function (pi: ExtensionAPI) {
 		pi.registerTool(createReadToolDefinition(process.cwd(), { operations: createRemoteReadOperations(config) }));
 		pi.registerTool(createWriteToolDefinition(process.cwd(), { operations: createRemoteWriteOperations(config) }));
 		pi.registerTool(createEditToolDefinition(process.cwd(), { operations: createRemoteEditOperations(config) }));
+		// ls is not in pi's default active tool set (read/bash/edit/write). Register it with
+		// defaultActive: false so the agent's visible toolset is unchanged unless ls is already
+		// enabled (via activeToolNames), in which case this remote definition replaces the built-in.
+		pi.registerTool({
+			...createLsToolDefinition(process.cwd(), { operations: createRemoteLsOperations(config) }),
+			defaultActive: false,
+		});
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (config) {
-			ctx.ui.notify(`pi-remote-exec: bash/read/write/edit → ${config.host}`, "info");
+			ctx.ui.notify(`pi-remote-exec: bash/read/write/edit/ls → ${config.host}`, "info");
 		} else {
 			ctx.ui.notify("pi-remote-exec: PI_REMOTE_EXEC_HOST not set — tools stay local.", "warning");
 		}

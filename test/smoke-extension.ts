@@ -11,6 +11,7 @@
 import {
 	createBashToolDefinition,
 	createEditToolDefinition,
+	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -62,6 +63,7 @@ const locals: Record<string, any> = {
 	read: createReadToolDefinition(cwd),
 	write: createWriteToolDefinition(cwd),
 	edit: createEditToolDefinition(cwd),
+	ls: createLsToolDefinition(cwd),
 };
 
 console.log("=== registered names & metadata parity ===");
@@ -82,6 +84,13 @@ for (const name of ["bash", "read", "write", "edit"]) {
 	);
 	expect(typeof def.renderCall === "function" && typeof def.renderResult === "function", `${name} renderers present`);
 }
+const lsDef = registered.get("ls")?.definition;
+expect(Boolean(lsDef), "ls registered (opt-in)");
+expect(lsDef.defaultActive === false, "ls defaultActive=false so the agent's visible toolset is unchanged");
+for (const field of ["name", "label", "description", "promptSnippet", "promptGuidelines"]) {
+	expect(JSON.stringify(lsDef[field]) === JSON.stringify(locals.ls[field]), `ls.${field} identical to built-in`);
+}
+expect(JSON.stringify(lsDef.parameters) === JSON.stringify(locals.ls.parameters), "ls.parameters schema identical");
 expect(events.includes("session_start"), "session_start handler registered");
 
 console.log("=== end-to-end through the registered remote tools ===");

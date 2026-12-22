@@ -11,11 +11,13 @@
 // Import .ts sources directly: Node's type stripping does not rewrite `.js` specifiers (pi's loader does).
 import {
 	createEditToolDefinition,
+	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
 	createRemoteEditOperations,
+	createRemoteLsOperations,
 	createRemoteReadOperations,
 	createRemoteWriteOperations,
 } from "../src/remote-file-ops.ts";
@@ -49,6 +51,7 @@ const ctx = { cwd: "/pi-work" } as any;
 const readTool = createReadToolDefinition("/pi-work", { operations: createRemoteReadOperations(config) });
 const writeTool = createWriteToolDefinition("/pi-work", { operations: createRemoteWriteOperations(config) });
 const editTool = createEditToolDefinition("/pi-work", { operations: createRemoteEditOperations(config) });
+const lsTool = createLsToolDefinition("/pi-work", { operations: createRemoteLsOperations(config) });
 const bashOps = createRemoteBashOperations(config);
 
 let passed = 0;
@@ -121,6 +124,55 @@ async function main() {
 		onData: (d) => (bashOut += d),
 	});
 	expect(bres.exitCode === 0 && bashOut.includes("BETA"), "bash runs in mapped cwd and sees edited file", `${bres.exitCode} ${bashOut}`);
+
+	console.log(`\n=== ls ===`);
+	await bashOps.exec("mkdir -p sub && touch .hidden", "/pi-work", { onData: () => {} });
+	const lsr = await lsTool.execute("t9", { path: "." }, undefined, undefined, ctx);
+	const ltext = textOf(lsr);
+	expect(
+		ltext.includes("hello.txt") && ltext.includes("sub/") && ltext.includes(".hidden") && ltext.includes("crlf.txt"),
+		"ls lists files, dirs (with / suffix) and dotfiles",
+		ltext,
+	);
+	const missingList = await lsTool.execute("t10", { path: "no-such-dir" }, undefined, undefined, ctx).catch((e) => e);
+	expect(String(missingList).includes("Path not found"), "ls reports missing path", String(missingList));
+
+	console.log(`\n=== edge cases ===`);
+	// Paths with spaces + non-ASCII names.
+	const weirdPath = "dir with space/файл 日本.txt";
+	await writeTool.execute("t11", { path: weirdPath, content: "x\ny\nz\n" }, undefined, undefined, ctx);
+	const wr = await readTool.execute("t12", { path: weirdPath }, undefined, undefined, ctx);
+	expect(textOf(wr).includes("x") && textOf(wr).includes("z"), "spaces/unicode filename round-trips", textOf(wr));
+
+	// read offset/limit (line window, same as local semantics).
+	const wl = await readTool.execute("t13", { path: weirdPath, offset: 2, limit: 2 }, undefined, undefined, ctx);
+	const wlt = textOf(wl);
+	expect(wlt.includes("y") && wlt.includes("z") && !wlt.includes("x"), "read offset/limit returns the requested lines", wlt);
+
+	// Raw binary bytes read through the read operations (cat capture must be byte-exact).
+	await bashOps.exec("printf '\\000\\001\\377ABC' > bin.dat", "/pi-work", { onData: () => {} });
+	const readOps = createRemoteReadOperations(config);
+	const bin = await readOps.readFile("/pi-work/bin.dat");
+	expect(bin.equals(Buffer.from([0, 1, 255, 0x41, 0x42, 0x43])), "binary read is byte-exact", bin.toString("hex"));
+
+	// Multiple disjoint edits in one call.
+	await writeTool.execute("t14", { path: "multi.txt", content: "one\ntwo\nthree\nfour\n" }, undefined, undefined, ctx);
+	const me = await editTool.execute(
+		"t15",
+		{
+			path: "multi.txt",
+			edits: [
+				{ oldText: "one", newText: "ONE" },
+				{ oldText: "four", newText: "FOUR" },
+			],
+		},
+		undefined,
+		undefined,
+		ctx,
+	);
+	expect(textOf(me).includes("Successfully replaced 2 block(s)"), "multi-block edit succeeds", textOf(me));
+	const mr = await readTool.execute("t16", { path: "multi.txt" }, undefined, undefined, ctx);
+	expect(textOf(mr).includes("ONE") && textOf(mr).includes("FOUR") && textOf(mr).includes("two"), "multi-block edit applied", textOf(mr));
 
 	console.log(`\n=== error handling ===`);
 	let missingMsg = "";

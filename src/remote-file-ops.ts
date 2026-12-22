@@ -11,7 +11,7 @@
  * Paths arriving here are absolute paths on machine A (pi resolves them against the session cwd).
  * They are translated to machine B paths through `config.pathMap` before touching the remote.
  */
-import type { EditOperations, ReadOperations, WriteOperations } from "@earendil-works/pi-coding-agent";
+import type { EditOperations, LsOperations, ReadOperations, WriteOperations } from "@earendil-works/pi-coding-agent";
 import { mapPath, quote, runRemote, type RemoteExecConfig, type RemoteRunResult } from "./remote-ops.ts";
 
 const ERROR_MARKER = /^PI_REMOTE_ERR:([A-Z]+)\s*$/m;
@@ -168,5 +168,63 @@ export function createRemoteEditOperations(config: RemoteExecConfig): EditOperat
 		access: (absolutePath) => remoteAccess(config, absolutePath, true),
 		readFile: (absolutePath) => remoteReadFile(config, absolutePath),
 		writeFile: (absolutePath, content) => remoteWriteFile(config, absolutePath, content),
+	};
+}
+
+/** Remote LsOperations for pi's ls tool (exists / stat / readdir). */
+export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations {
+	// The ls tool calls stat() once per entry; a readdir result already encodes which entries are
+	// directories (ls -p appends '/'), so cache that to avoid one SSH round-trip per entry.
+	let lastListing: { dir: string; isDir: Map<string, boolean> } | undefined;
+
+	const statRemote = async (absolutePath: string): Promise<{ isDirectory: () => boolean }> => {
+		if (lastListing && absolutePath.startsWith(lastListing.dir.replace(/\/+$/, "") + "/")) {
+			const name = absolutePath.slice(lastListing.dir.replace(/\/+$/, "").length + 1);
+			const cached = lastListing.isDir.get(name);
+			if (cached !== undefined) return { isDirectory: () => cached };
+		}
+		const remotePath = mapPath(absolutePath, config.pathMap);
+		const result = await runRemote(
+			config,
+			[
+				`p=${quote(remotePath)}`,
+				`if [ ! -e "$p" ]; then printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; fi`,
+				`if [ -d "$p" ]; then echo dir; else echo file; fi`,
+			].join("\n"),
+			{ timeout: FILE_OP_TIMEOUT },
+		);
+		throwIfFailed(result, "stat", absolutePath);
+		const isDir = result.stdout.toString("utf8").trim() === "dir";
+		return { isDirectory: () => isDir };
+	};
+
+	return {
+		exists: async (absolutePath) => {
+			const remotePath = mapPath(absolutePath, config.pathMap);
+			const result = await runRemote(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
+			if (result.exitCode === 0) return true;
+			if (result.exitCode === 1) return false;
+			throwIfFailed(result, "exists", absolutePath);
+			return false;
+		},
+		stat: statRemote,
+		readdir: async (absolutePath) => {
+			const remotePath = mapPath(absolutePath, config.pathMap);
+			// -1 one per line, -A includes dotfiles (except . and ..), -p appends '/' to directories.
+			const result = await runRemote(config, `ls -1Ap ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
+			throwIfFailed(result, "readdir", absolutePath);
+			const isDir = new Map<string, boolean>();
+			const names: string[] = [];
+			for (const line of result.stdout.toString("utf8").split("\n")) {
+				if (!line) continue;
+				const dir = line.endsWith("/");
+				const name = dir ? line.slice(0, -1) : line;
+				if (!name) continue;
+				names.push(name);
+				isDir.set(name, dir);
+			}
+			lastListing = { dir: absolutePath, isDir };
+			return names;
+		},
 	};
 }
