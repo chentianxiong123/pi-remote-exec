@@ -1,0 +1,35 @@
+{
+  "name": "pi-remote-exec",
+  "version": "0.1.0",
+  "description": "让 pi 的内置工具在远端真实执行，agent 完全无感：schema/execute 逻辑留本地，底层 I/O 落到远端机器。",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "keywords": [
+    "pi",
+    "pi-coding-agent",
+    "extension",
+    "remote-exec",
+    "ssh"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "smoke": "node test/smoke-remote-ops.ts",
+    "load": "pi -e ./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^5.9.3"
+  }
+}

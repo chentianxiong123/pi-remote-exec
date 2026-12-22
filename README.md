@@ -4,26 +4,87 @@
 
 ## 是什么
 
-pi 会话（大脑 / system / 上下文）留在本地，但 `read` / `bash` / `edit` / `write` / `codemode` 这 5 个内置工具的**真实执行**落到远端机器：真实 PTY、真实 fork/exec、真实文件系统与网络。
+pi 会话（大脑 / system / 上下文）留在本地，但 `bash`（及后续的 `read` / `edit` / `write` / `codemode`）的**真实执行**落到远端机器：真实 fork/exec、真实文件系统与网络。
 
 agent 以为自己在调本地工具，实际每条命令都落在远端的 CPU 上。
-
-## 核心思路
-
-不拦截系统调用、不伪装路径、不碰凭证——走协议层解耦：
-
-- **schema 留本地**：工具的参数定义照旧给 agent 看，会话零改动
-- **execute 转远端**：把工具的真实执行转发到远端 executor，由它真实跑命令、回传输出（含流式）
-
-参考 [agentline](https://github.com/mybilibili-project/agentline) 验证过的「工具执行位置与会话位置解耦」路线，把方向反过来：**本地大脑 + 远端手脚**。
 
 ## 验收标准
 
 agent 敲的命令，是不是真的在远端 CPU 上跑。
 
-## 状态
+## 机制（已在 pi 源码中逐点验证）
 
-项目起点。架构设计见后续 `docs/`。
+pi 的每个文件/命令工具都暴露一层**可插拔的 Operations 接口**，官方注释原文就是：
+
+> *"Pluggable operations for the bash tool. Override these to delegate command execution to **remote systems (for example SSH)**."*
+
+`read` / `write` / `edit` 的注释一字不差。也就是说，**"把执行委派到远端"是 pi 官方预留的缝**，不是 hack。
+
+于是本扩展只做一件事：**用 pi 自己的工厂函数重建工具，但注入远端 Operations**——
+
+```ts
+import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
+
+const bash = createBashToolDefinition(cwd, { operations: remoteBashOperations });
+pi.registerTool(bash);   // 同名注册 → 整体顶掉内置 bash
+```
+
+因为 schema、prompt snippet、guidelines、TUI 渲染器、execute 逻辑全部来自 pi 自家 `createBashToolDefinition`，**与内置工具逐字节一致，零漂移、零重写**；唯一变化是底层 I/O 经 SSH 落到远端。pi 的工具注册表按工具名用扩展定义覆盖内置定义（`agent-session.ts` 的 `_refreshToolRegistry`），所以 agent 看到的还是那个熟悉的 `bash`。
+
+### 数据流
+
+```
+pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {onData, signal, timeout})
+                                                      │  (本扩展的远端实现)
+                                                      ▼
+                                     ssh <host> "cd <cwd> && <command>"
+                                                      │  stdout/stderr 流式 → onData
+                                                      ▼
+                                          { exitCode } 回传 pi 内置逻辑
+```
+
+`abort` / `timeout` 以 pi 内置约定的 `Error("aborted")` / `Error("timeout:<s>")` 抛出，信号终止按 `128+signal` 上报，与本地实现语义对齐。
+
+## 配置（环境变量）
+
+| 变量 | 说明 | 示例 |
+|---|---|---|
+| `PI_REMOTE_EXEC_HOST` | **必填**。SSH 目标：`user@host` 或 ssh config 别名 | `dev@192.168.1.50` |
+| `PI_REMOTE_EXEC_SSH_ARGS` | 可选。追加的 ssh 参数（空格分隔） | `-i ~/.ssh/id_ed25519 -p 2222` |
+| `PI_REMOTE_EXEC_PATH_MAP` | 可选。A/B 机目录布局不一致时的 cwd 前缀映射 | `/home/a=/home/dev,/data=/mnt/data` |
+
+未设置 `PI_REMOTE_EXEC_HOST` 时扩展不注册任何工具，`bash` 保持内置本地行为（安全降级）。
+
+## 使用
+
+远端机器只需跑着 `sshd`，**无需安装任何 daemon / 运行时**。
+
+```bash
+# 方式一：临时加载（快速验证）
+PI_REMOTE_EXEC_HOST=user@remote-host pi -e /path/to/pi-remote-exec/src/index.ts
+
+# 方式二：装为全局扩展（自动发现 + /reload 热重载）
+mkdir -p ~/.pi/agent/extensions/pi-remote-exec
+# 把 src/ 与 package.json 放进去（或 symlink 本仓库）
+```
+
+## 里程碑
+
+- [x] **M0 架构验证**：Operations 缝、同名覆盖、prompt/渲染器零漂移、cwd 传递——全部在 pi 源码核实
+- [x] **M1 bash 远端执行**：`createRemoteBashOperations`（SSH 流式 + exit code + timeout/abort），独立冒烟测试通过
+- [ ] **M2** `read` / `write` / `edit` 远端 Operations（同一模式）
+- [ ] **M3** cwd/env 持久会话（ControlMaster）、`codemode`、路径映射增强
+- [ ] 真机 B 验收：agent 在 pi 里敲命令，确认落在 B 的 CPU
+
+## 开发
+
+```bash
+npm install          # 仅装 typescript / @types/node（运行期零依赖）
+npm run typecheck    # tsc --noEmit
+npm run smoke        # 独立冒烟测试 createRemoteBashOperations（默认打 localhost）
+```
+
+参考 [agentline](https://github.com/mybilibili-project/agentline) 验证过的「工具执行位置与会话位置解耦」路线，把方向反过来：**本地大脑 + 远端手脚**。
 
 ---
 
