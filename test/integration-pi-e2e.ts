@@ -99,7 +99,9 @@ function startMockLlm(scenario: Scenario, marker: string) {
 				if (toolMsgs.length === 0) {
 					return toolCall(
 						"bash",
-						{ command: `echo ${marker} && hostname && uname -s && echo file-from-remote > ${E2E_DIR}/marker.txt` },
+						{
+							command: `echo ${marker} && hostname && uname -s && echo "PIENV=$PI_MODEL/$PI_PROVIDER" && echo "LEAK=\${PIREMOTE_SECRET_TEST:-none}" && echo file-from-remote > ${E2E_DIR}/marker.txt`,
+						},
 						"call_basic_1",
 					);
 				}
@@ -117,7 +119,11 @@ function startMockLlm(scenario: Scenario, marker: string) {
 
 			if (scenario === "rpc") {
 				if (toolMsgs.length === 0) {
-					return toolCall("bash", { command: `echo ${marker} && hostname` }, "call_rpc_1");
+					return toolCall(
+						"bash",
+						{ command: `echo ${marker} && hostname && echo "PIENV=$PI_MODEL/$PI_PROVIDER"` },
+						"call_rpc_1",
+					);
 				}
 				return answer("RPC_DONE");
 			}
@@ -190,6 +196,7 @@ async function runPi(
 		PI_REMOTE_EXEC_SSH_ARGS: sshArgs,
 		PI_REMOTE_EXEC_PATH_MAP: `${process.cwd()}=${E2E_DIR}`,
 		PI_REMOTE_EXEC_SHELL: "login", // exercise the login-shell (busybox ash) path
+		PIREMOTE_SECRET_TEST: "topsecret-local", // must NOT reach the remote shell
 	};
 	if (!noHostEnv) env.PI_REMOTE_EXEC_HOST = host;
 	else delete env.PI_REMOTE_EXEC_HOST;
@@ -287,6 +294,7 @@ async function runRpcManualToggle(marker: string) {
 		PI_REMOTE_EXEC_SSH_ARGS: sshArgs,
 		PI_REMOTE_EXEC_PATH_MAP: `${process.cwd()}=${E2E_DIR}`,
 		PI_REMOTE_EXEC_SHELL: "login",
+		PIREMOTE_SECRET_TEST: "topsecret-local", // must NOT reach the remote shell
 	};
 	// Inert by default: no host in env, activation only through the slash command.
 	delete env.PI_REMOTE_EXEC_HOST;
@@ -394,6 +402,8 @@ async function main() {
 		expect(toolText.includes("Successfully wrote to e2e-written.txt"), "registered write tool executed remotely via real pi", toolText);
 		expect(toolText.includes("REAL_PI_WRITE_OK"), "registered read tool read it back remotely via real pi", toolText);
 		expect(all.includes("E2E_DONE"), "final assistant answer rendered", all.slice(-500));
+		expect(toolText.includes("PIENV=mock-1/mock"), "pi session vars (PI_MODEL/PI_PROVIDER) forwarded to remote shell", toolText);
+		expect(toolText.includes("LEAK=none"), "A's env (secret) is NOT forwarded to remote shell", toolText);
 		expect(Boolean(remoteHostname) && toolText.includes(remoteHostname), "tool result contains machine B hostname", `hn=${remoteHostname} toolText=${toolText}`);
 		expect(sshRun(`cat ${E2E_DIR}/marker.txt`) === "file-from-remote", "marker file written on B (shadow check via ssh)");
 		expect(sshRun(`cat ${E2E_DIR}/e2e-written.txt`) === "REAL_PI_WRITE_OK", "pi's write tool created the file on B (shadow check via ssh)");
@@ -471,6 +481,7 @@ async function main() {
 			allRpc.slice(-1200),
 		);
 		expect(rpcToolText.includes(rpcMarker), "runtime-enabled bash tool ran remotely", rpcToolText);
+		expect(rpcToolText.includes("PIENV=mock-1/mock"), "runtime-enabled remote shell got PI_MODEL/PI_PROVIDER", rpcToolText);
 		expect(Boolean(remoteHostname) && rpcToolText.includes(remoteHostname), "runtime-enabled output has machine B hostname", `hn=${remoteHostname} toolText=${rpcToolText}`);
 		expect(rpc.code === 0, "rpc pi exited cleanly on stdin EOF", `code=${rpc.code} stderr=${rpc.stderr.slice(-600)}`);
 	} finally {

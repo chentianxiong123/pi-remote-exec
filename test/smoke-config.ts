@@ -69,4 +69,17 @@ expect(
 	"loadOptions works without a host (used by --remote-exec / /remote-exec on)",
 );
 
+console.log("=== env forwarding config ===");
+const envCfg = loadOptions({
+	PI_REMOTE_EXEC_ENV: "FOO=bar, MY_KEY = value ,  BARE_KEY ,bad-key=1,!bad, ALSO=val=ue",
+	PI_REMOTE_EXEC_PI_ENV: "off",
+});
+expect(eq(envCfg.envSet, { FOO: "bar", MY_KEY: "value", ALSO: "val=ue" }), "PI_REMOTE_EXEC_ENV: KEY=value entries parsed", JSON.stringify(envCfg.envSet));
+expect(eq(envCfg.envForward, ["BARE_KEY"]), "PI_REMOTE_EXEC_ENV: bare KEY entries forwarded", JSON.stringify(envCfg.envForward));
+expect(envCfg.piEnv === false, "PI_REMOTE_EXEC_PI_ENV=off disables pi session vars");
+const envDefault = loadOptions({});
+expect(envDefault.piEnv === undefined && envDefault.envSet === undefined && envDefault.envForward === undefined, "env forwarding defaults unset (piEnv on)");
+const envOn = loadOptions({ PI_REMOTE_EXEC_PI_ENV: "yes" });
+expect(envOn.piEnv === undefined, "PI_REMOTE_EXEC_PI_ENV=yes leaves default on");
+
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);

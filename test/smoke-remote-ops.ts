@@ -25,6 +25,14 @@ const sshArgs = [
 const config = { host, sshArgs };
 const ops = createRemoteBashOperations(config);
 
+function expect(cond: boolean, label: string, detail = "") {
+	if (cond) {
+		process.stdout.write(`  PASS  ${label}\n`);
+		return;
+	}
+	throw new Error(`${label}: ${detail}`);
+}
+
 async function run(label: string, command: string, cwd: string, timeout?: number) {
 	let streamed = "";
 	process.stdout.write(`\n=== ${label} ===\n$ ${command}   (cwd=${cwd})\n`);
@@ -76,6 +84,46 @@ async function main() {
 		if (msg !== "aborted") throw new Error(`expected aborted, got: ${msg}`);
 		process.stdout.write("\n=== abort ===\n(abort correctly threw: aborted)\n");
 	}
+
+	// 5b. env forwarding policy: pi session vars only (+ explicit PI_REMOTE_EXEC_ENV); never A's env
+	console.log("\n=== env forwarding policy ===");
+	const spawnEnv = {
+		...process.env,
+		PI_MODEL: "test-model",
+		PI_PROVIDER: "prov",
+		PI_SESSION_ID: "sess-123",
+		PI_SESSION_FILE: "/local/sess/s1.jsonl",
+		MY_FWD: "fwd-val",
+		MY_SET: "orig",
+		SECRET_TOKEN: "topsecret",
+		SSH_AUTH_SOCK: "/tmp/agent.sock",
+	};
+	const envCmd = `printf 'M=%s|P=%s|ID=%s|F=%s|FWD=%s|SET=%s|SEC=%s|SOCK=%s' "$PI_MODEL" "$PI_PROVIDER" "$PI_SESSION_ID" "$PI_SESSION_FILE" "$MY_FWD" "$MY_SET" "$SECRET_TOKEN" "$SSH_AUTH_SOCK"`;
+	const capture = async (c: any, envArg?: NodeJS.ProcessEnv) => {
+		let out = "";
+		const res = await createRemoteBashOperations(c).exec(envCmd, "/", { onData: (b) => (out += b.toString()), env: envArg });
+		if (res.exitCode !== 0) throw new Error(`env test exit ${res.exitCode}: ${out}`);
+		return out.trim();
+	};
+	const envCfgA = { host, sshArgs, pathMap: [["/local/sess", "/remote/sess"]] as [string, string][] };
+	const outA = await capture(envCfgA, spawnEnv);
+	expect(
+		outA === "M=test-model|P=prov|ID=sess-123|F=/remote/sess/s1.jsonl|FWD=|SET=|SEC=|SOCK=",
+		"pi session vars forwarded (PI_SESSION_FILE mapped); A's env is NOT forwarded",
+		outA,
+	);
+	const envCfgB = { ...envCfgA, envForward: ["MY_FWD"], envSet: { MY_SET: "override" } };
+	const outB = await capture(envCfgB, spawnEnv);
+	expect(
+		outB.includes("FWD=fwd-val") && outB.includes("SET=override") && outB.includes("SEC=|SOCK="),
+		"explicit envForward/envSet applied; secrets still blocked",
+		outB,
+	);
+	const envCfgC = { ...envCfgA, piEnv: false };
+	const outC = await capture(envCfgC, spawnEnv);
+	expect(outC.startsWith("M=|P=|ID=|F=|"), "piEnv:false disables pi session vars", outC);
+	const outD = await capture(envCfgA, undefined);
+	expect(outD.startsWith("M=|P=|ID=|F=|"), "no spawn env -> nothing injected", outD);
 
 	// 6. ControlMaster socket is created during calls and closeControlMaster() removes it
 	const sock = controlMasterSocket(config);

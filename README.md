@@ -55,8 +55,18 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 | `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明） | `bash` |
 | `PI_REMOTE_EXEC_BACKEND` | 可选。文件操作后端：`auto`（默认，探测）\|`posix`\|`powershell` | `powershell` |
 | `PI_REMOTE_EXEC_POWERSHELL` | 可选。远端 PowerShell 可执行名/路径（默认 `powershell`） | `powershell.exe` |
+| `PI_REMOTE_EXEC_PI_ENV` | 可选。是否转发 pi 的会话契约变量（默认开）；`0`/`false`/`off` 关闭 | `0` |
+| `PI_REMOTE_EXEC_ENV` | 可选。额外显式传给远端命令的环境变量：`KEY=value` 直接设，裸 `KEY` 表示从 pi 进程环境转发（不存在则不设），逗号分隔 | `NODE_ENV=development,HTTP_PROXY,GIT_AUTHOR_NAME` |
 
 默认（未设 `PI_REMOTE_EXEC_HOST`、未传 `--remote-exec`、未执行 `/remote-exec on`）扩展不注册任何工具，保持内置本地行为——**默认惰性、手动开启**。
+
+### 环境变量政策（只在明确契约上转发，绝不透传 A 的 env）
+
+- **B 自己的登录环境是权威**：远端命令天然继承 sshd 登录 shell 的环境（`PATH`/`HOME`/`USER`/`LANG`/`TMPDIR`…都是 B 的）。不探测、不枚举、不镜像 A 的 env。
+- **A 的 `process.env` 绝不整包转发**：A 的 `PATH`、`SSH_AUTH_SOCK`、云凭证/API key、本地路径在 B 上没有意义且会泄露。
+- **转发 pi 会话契约变量**（默认开，`PI_REMOTE_EXEC_PI_ENV=0` 关）：`PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`。取值来自 pi 传给 `exec` 的 `env` 参数（因此尊重 `exposeSessionEnvironment: false` 与 `spawnHook`），`PI_SESSION_FILE` 走 `pathMap` 映射。原因：pi 的 bash guideline 原文承诺模型可以读 `PI_*`，不转发就是零感知漏洞。
+- **显式白名单** `PI_REMOTE_EXEC_ENV`：`KEY=value` 直接设；裸 `KEY` 表示“A 有就转发、没有就不设”。优先级：`envSet` > `envForward` > pi 会话变量。
+- 其他一概不传（包括 `PI_REMOTE_EXEC_*` 自身配置变量）。
 
 ### 能力探测（对 agent 不可见）
 

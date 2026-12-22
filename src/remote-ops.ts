@@ -52,6 +52,53 @@ export interface RemoteExecConfig {
 	backend?: "auto" | "posix" | "powershell";
 	/** Command name/path for PowerShell on the remote when the powershell backend is used. Default "powershell". */
 	powershellPath?: string;
+	/**
+	 * Forward pi's documented session variables (PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL,
+	 * PI_REASONING_LEVEL) from the spawn env pi passes to exec. Those describe the session (brain), not
+	 * machine A, and pi's bash prompt guideline promises them. Default: true. PI_SESSION_FILE is mapped
+	 * through pathMap. Note: the rest of A's environment is NEVER forwarded.
+	 */
+	piEnv?: boolean;
+	/** Explicit environment values to set on remote bash commands (PI_REMOTE_EXEC_ENV KEY=value). */
+	envSet?: Record<string, string>;
+	/** Variable names forwarded from pi's spawn env when present (PI_REMOTE_EXEC_ENV bare KEY entries). */
+	envForward?: string[];
+}
+
+/** The env vars pi injects for bash commands when exposeSessionEnvironment is on (see bash.ts). */
+export const PI_SESSION_ENV_KEYS = [
+	"PI_SESSION_ID",
+	"PI_SESSION_FILE",
+	"PI_PROVIDER",
+	"PI_MODEL",
+	"PI_REASONING_LEVEL",
+] as const;
+
+/**
+ * Compute the environment additions for a remote bash command.
+ *
+ * Policy: machine B's own login environment is authoritative (inherited from the remote shell);
+ * A's environment is NOT forwarded (PATH/HOME/SSH_AUTH_SOCK/credentials describe A). Only:
+ *  - pi's session contract vars, taken from the `env` pi passes to exec (so exposeSessionEnvironment
+ *    and spawnHook are respected), with PI_SESSION_FILE mapped through pathMap;
+ *  - explicit PI_REMOTE_EXEC_ENV entries (envSet values / envForward keys from the spawn env).
+ * Precedence: envSet > envForward > pi session vars.
+ */
+export function buildRemoteEnv(config: RemoteExecConfig, spawnEnv?: NodeJS.ProcessEnv): Record<string, string> {
+	const out: Record<string, string> = {};
+	if (config.piEnv !== false && spawnEnv) {
+		for (const key of PI_SESSION_ENV_KEYS) {
+			const value = spawnEnv[key];
+			if (typeof value !== "string") continue;
+			out[key] = key === "PI_SESSION_FILE" ? mapPath(value, config.pathMap) : value;
+		}
+	}
+	for (const key of config.envForward ?? []) {
+		const value = spawnEnv?.[key];
+		if (typeof value === "string") out[key] = value;
+	}
+	for (const [key, value] of Object.entries(config.envSet ?? {})) out[key] = value;
+	return out;
 }
 
 /** Single-quote a string for safe use as one shell token. */
@@ -357,8 +404,12 @@ export async function resolveBackend(config: RemoteExecConfig): Promise<"posix" 
  */
 export function createRemoteBashOperations(config: RemoteExecConfig): BashOperations {
 	return {
-		exec: async (command, cwd, { onData, signal, timeout }) => {
+		exec: async (command, cwd, { onData, signal, timeout, env }) => {
 			const remoteShell = await resolveRemoteShell(config);
+			const remoteEnv = buildRemoteEnv(config, env);
+			const envExports = Object.entries(remoteEnv)
+				.map(([key, value]) => `export ${key}=${quote(value)}`)
+				.join("\n");
 			const mappedCwd = cwd ? mapPath(cwd, config.pathMap) : "";
 			// Fail loudly (and distinguishably) when the cwd does not exist on the remote,
 			// instead of silently running the command from the login directory.
@@ -368,7 +419,7 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 			// When a remote shell is configured/resolved, hand the command to it via `-c` (single-quoted
 			// so the login shell passes it through verbatim) instead of letting the login shell parse it.
 			const commandPart = remoteShell ? `${remoteShell} -c ${quote(command)}` : command;
-			const remoteScript = cdPart ? `${cdPart}\n${commandPart}` : commandPart;
+			const remoteScript = [envExports, cdPart, commandPart].filter(Boolean).join("\n");
 
 			const args = [...buildSshArgs(config), config.host, remoteScript];
 
