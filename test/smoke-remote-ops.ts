@@ -62,6 +62,19 @@ async function main() {
 		process.stdout.write(`(timeout correctly threw: ${msg})\n`);
 	}
 
+	// 5. abort signal throws `aborted`
+	try {
+		const ac = new AbortController();
+		const p = ops.exec("sleep 5", "/", { onData: () => {}, signal: ac.signal });
+		setTimeout(() => ac.abort(), 150);
+		await p;
+		throw new Error("expected abort error");
+	} catch (e) {
+		const msg = e instanceof Error ? e.message : String(e);
+		if (msg !== "aborted") throw new Error(`expected aborted, got: ${msg}`);
+		process.stdout.write("\n=== abort ===\n(abort correctly threw: aborted)\n");
+	}
+
 	process.stdout.write("\nALL SMOKE TESTS PASSED\n");
 }
 

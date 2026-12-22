@@ -17,7 +17,7 @@
  * really written on B.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +35,7 @@ const sshArgs = sshArgList.join(" ");
 const E2E_DIR = "/tmp/pi-e2e-work";
 
 type Scenario = "basic" | "codemode";
+type ExtensionMode = "flag" | "discovered";
 
 /** Mock OpenAI chat-completions server driven by a tiny scripted scenario. */
 function startMockLlm(scenario: Scenario, marker: string) {
@@ -145,7 +146,12 @@ interface RunResult {
 	agentDir: string;
 }
 
-async function runPi(scenario: Scenario, marker: string, extraArgs: string[]): Promise<{ result: RunResult; requests: any[] }> {
+async function runPi(
+	scenario: Scenario,
+	marker: string,
+	extraArgs: string[],
+	extensionMode: ExtensionMode = "flag",
+): Promise<{ result: RunResult; requests: any[] }> {
 	const llm = await startMockLlm(scenario, marker);
 	const agentDir = mkdtempSync(join(tmpdir(), "pire-e2e-agent-"));
 	mkdirSync(join(agentDir, "extensions"), { recursive: true });
@@ -162,6 +168,14 @@ async function runPi(scenario: Scenario, marker: string, extraArgs: string[]): P
 			},
 		}),
 	);
+	if (extensionMode === "discovered") {
+		// Install the extension the same way a user would: <agent-dir>/extensions/<name>/ with
+		// package.json ("pi": {"extensions": ["./src/index.ts"]}) + src. No -e flag.
+		const extDir = join(agentDir, "extensions", "pi-remote-exec");
+		mkdirSync(extDir, { recursive: true });
+		cpSync(join(process.cwd(), "package.json"), join(extDir, "package.json"));
+		cpSync(join(process.cwd(), "src"), join(extDir, "src"), { recursive: true });
+	}
 	const env = {
 		...process.env,
 		PI_CODING_AGENT_DIR: agentDir,
@@ -176,8 +190,7 @@ async function runPi(scenario: Scenario, marker: string, extraArgs: string[]): P
 			[
 				"--agent-dir",
 				agentDir,
-				"-e",
-				join(process.cwd(), "src/index.ts"),
+				...(extensionMode === "flag" ? ["-e", join(process.cwd(), "src/index.ts")] : []),
 				"--provider",
 				"mock",
 				"--model",
@@ -289,6 +302,21 @@ async function main() {
 		expect(all.includes("E2E_CODEMODE_DONE"), "final answer rendered for codemode scenario", all.slice(-400));
 	} finally {
 		rmSync(cm.result.agentDir, { recursive: true, force: true });
+	}
+
+	console.log(`\n=== scenario 3: extension auto-discovered from <agent-dir>/extensions/ ===`);
+	const discMarker = `PIREMOTE_DISCOVERED_${Date.now()}`;
+	const disc = await runPi("basic", discMarker, [], "discovered");
+	try {
+		const all = disc.result.stdout + "\n" + disc.result.stderr;
+		const toolText = extractToolResults(disc.result.stdout).join("\n");
+		expect(disc.result.code === 0, "pi --print (discovered extension) exited 0", `code=${disc.result.code} stderr=${disc.result.stderr.slice(-1200)}`);
+		expect(toolText.includes(discMarker), "discovered extension executed bash remotely", toolText);
+		expect(toolText.includes("Successfully wrote to e2e-written.txt"), "discovered extension executed write remotely", toolText);
+		expect(Boolean(remoteHostname) && toolText.includes(remoteHostname), "discovered extension output has machine B hostname", `hn=${remoteHostname} toolText=${toolText}`);
+		expect(all.includes("E2E_DONE"), "final answer rendered for discovered extension", all.slice(-400));
+	} finally {
+		rmSync(disc.result.agentDir, { recursive: true, force: true });
 	}
 
 	console.log(`\nALL PI E2E INTEGRATION TESTS PASSED (${passed} checks)`);
