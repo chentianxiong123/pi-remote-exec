@@ -240,38 +240,32 @@ async function main() {
 			.filter(Boolean)
 			.sort()
 			.join("\n");
-	if (process.env.PIREMOTE_TEST_BACKEND === "powershell") {
-		// Remote grep is POSIX-only for now: the definition must fail loudly, not silently run locally.
-		const psErr = await remoteGrep.execute("g", { pattern: "needle" }, undefined, undefined, ctx).catch((e) => e);
-		expect(String(psErr).includes("PowerShell backend"), "grep rejects powershell backend loudly", String(psErr));
-	} else {
-		for (const { args, p, r } of grepQueries) {
-			const remoteRes = await p.execute("g", args, undefined, undefined, ctx);
-			const localRes = await r.execute("g", args, undefined, undefined, { cwd: "/tmp/pi-work" } as any);
-			const remoteText = textOf(remoteRes);
-			const localText = textOf(localRes);
-			// ripgrep's parallel traversal order is nondeterministic, so compare as sorted lines.
-			expect(
-				sortedLines(remoteText) === sortedLines(localText) &&
-					JSON.stringify(remoteRes.details) === JSON.stringify(localRes.details),
-				`remote grep matches local grep for ${JSON.stringify(args)}`,
-				`remote=${remoteText} local=${localText}`,
-			);
-		}
-		// With limit the first match is traversal-order dependent (rg parallelism); check structure + details.
-		const limitRes = await remoteGrep.execute("g", { pattern: "needle", limit: 1 }, undefined, undefined, ctx);
-		const limitText = textOf(limitRes);
+	for (const { args, p, r } of grepQueries) {
+		const remoteRes = await p.execute("g", args, undefined, undefined, ctx);
+		const localRes = await r.execute("g", args, undefined, undefined, { cwd: "/tmp/pi-work" } as any);
+		const remoteText = textOf(remoteRes);
+		const localText = textOf(localRes);
+		// ripgrep's parallel traversal order is nondeterministic, so compare as sorted lines.
 		expect(
-			limitText.includes("1 matches limit reached") && limitRes.details?.matchLimitReached === 1,
-			"grep limit notice + details",
-			JSON.stringify(limitRes),
+			sortedLines(remoteText) === sortedLines(localText) &&
+				JSON.stringify(remoteRes.details) === JSON.stringify(localRes.details),
+			`remote grep matches local grep for ${JSON.stringify(args)}`,
+			`remote=${remoteText} local=${localText}`,
 		);
-
-		const grepMissing = await remoteGrep.execute("g", { pattern: "x", path: "no-such" }, undefined, undefined, ctx).catch(
-			(e) => e,
-		);
-		expect(String(grepMissing).includes("Path not found"), "grep missing path errors", String(grepMissing));
 	}
+	// With limit the first match is traversal-order dependent (rg parallelism); check structure + details.
+	const limitRes = await remoteGrep.execute("g", { pattern: "needle", limit: 1 }, undefined, undefined, ctx);
+	const limitText = textOf(limitRes);
+	expect(
+		limitText.includes("1 matches limit reached") && limitRes.details?.matchLimitReached === 1,
+		"grep limit notice + details",
+		JSON.stringify(limitRes),
+	);
+
+	const grepMissing = await remoteGrep.execute("g", { pattern: "x", path: "no-such" }, undefined, undefined, ctx).catch(
+		(e) => e,
+	);
+	expect(String(grepMissing).includes("Path not found"), "grep missing path errors", String(grepMissing));
 
 	console.log(`\n=== glob matcher unit checks ===`);
 	expect(matchGlob("*.ts", "a/b/c.ts") === true, "basename match for pattern without /");

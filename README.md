@@ -90,7 +90,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 - **触发**：能力探测的 POSIX 探针拿不到 `uname` 时，再发一条 PowerShell 标记探针（`powershell -NoProfile -NonInteractive -EncodedCommand <b64>`）；命中则 `os="Windows"`、`backend="powershell"`。也可用 `PI_REMOTE_EXEC_BACKEND=posix|powershell` 强制。
 - **`-EncodedCommand` 传 base64(UTF-16LE)**：整条脚本只有 `[A-Za-z0-9+/=]`，无论远端登录 shell 是 cmd.exe、PowerShell 还是 Git Bash 都能原样执行，绕开引号与换行地狱。
 - **脚本全用 Windows 自带 .NET API**：`[IO.File]::ReadAllBytes/WriteAllBytes`、`[IO.Directory]::CreateDirectory/GetFileSystemEntries`、`Test-Path -LiteralPath`；文件字节以 base64 走 stdout/stdin，不受控制台代码页影响。零部署（Windows 自带 PowerShell 5.1+，只需开 OpenSSH Server 可选功能）。
-- **已验证范围**：PowerShell 脚本经 `ssh localhost` → `powershell -EncodedCommand`（Linux 上的 pwsh 7.7.1）跑完整 19 项文件检查 + 43 项扩展检查全绿（`PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=/tmp/pwsh-portable/pwsh node test/smoke-file-ops.ts`，41 项）。**尚未在真机 Windows 上跑过**——自动探测 Windows 的分支、Windows ACL/路径分隔符/盘符与 OpenSSH-for-Windows 的默认 shell 行为仍待真机验收。
+- **已验证范围**：PowerShell 脚本经 `ssh localhost` → `powershell -EncodedCommand`（Linux 上的 pwsh 7.7.1）跑完整 19 项文件检查 + 43 项扩展检查全绿（`PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=/tmp/pwsh-portable/pwsh node test/smoke-file-ops.ts`，50 项）。**尚未在真机 Windows 上跑过**——自动探测 Windows 的分支、Windows ACL/路径分隔符/盘符与 OpenSSH-for-Windows 的默认 shell 行为仍待真机验收。
 - **命令面 `bash` 在原生 Windows 仍不可用**（没有 bash；除非装 WSL/Git Bash）。数据面已通，命令面要等 POSIX 层或平台配对方案。
 
 ### musl / 精简镜像（Alpine 等）注意
@@ -125,8 +125,8 @@ pi 的 grep 工具**搜索进程本身没有 Operations seam**（`GrepOperations
 - 保留 pi 官方 `createGrepToolDefinition` 的**全部元数据**（schema/description/promptSnippet/guidelines/渲染器逐字节一致），**只替换 `execute()`**；
 - 远端通过 SSH 执行真正的 `ripgrep`（`rg --json …`），本地按 pi 的解析/格式化逻辑（`src/remote-grep.ts`，与 pi `grep.ts` 一致：JSON 事件解析、match/context 行、match limit、行长截断、50KB 截断提示、details）；
 - **要求远端有 `rg`**（ripgrep 是单文件静态二进制，容易装；缺失时明确报错 `pi-remote-exec: ripgrep (rg) not found on the remote host`）；
-- **目前仅支持 POSIX 后端**：PowerShell 后端下 `grep` 明确报错（不会静默退回本地）；
-- 同样 `defaultActive: false`（opt-in）。测试与 pi 本地 grep 逐行对比：8 组查询（literal / ignoreCase / glob / context / 子目录 / 单文件 / 无匹配）输出与 details 完全一致（仅 rg 并行遍历顺序不确定，按排序后比较）。
+- **双后端支持**：POSIX 后端把 `rg` 作为 SSH 子进程流式读取、触发 match limit 时立刻 kill；PowerShell 后端用 `-EncodedCommand` 调 `& rg @a`（数组字面量参数，无引号问题），一次性取回输出再按同一套逻辑格式化（结果一致，只是少了提前终止）；两边缺 `rg` 都明确报错 `pi-remote-exec: ripgrep (rg) not found on the remote host`；
+- 同样 `defaultActive: false`（opt-in）。测试与 pi 本地 grep 逐行对比：8 组查询（literal / ignoreCase / glob / context / 子目录 / 单文件 / 无匹配）输出与 details 完全一致（仅 rg 并行遍历顺序不确定，按排序后比较）；POSIX 与 PowerShell 双后端均通过。
 
 ## 已知边界（pi 自身 seam 的限制）
 
@@ -142,8 +142,8 @@ pi 的 grep 工具**搜索进程本身没有 Operations seam**（`GrepOperations
 - [x] **ls 远端 Operations**（opt-in，`defaultActive: false`）：`test -e`/`test -d`/`ls -1Ap` + 条目类型缓存
 - [x] **find 远端 Operations**（opt-in，走 `FindOperations.glob` seam）：远端 `find . -print` / PowerShell 递归枚举 + 本地 fd 风格 glob 匹配；40 项文件检查 + 51 项扩展检查在 POSIX 与 PowerShell 双后端全绿
 - [x] **Windows/PowerShell 数据面后端**：`powershell -EncodedCommand` + .NET API 实现 read/write/edit/ls；自动探测 Windows 或 `PI_REMOTE_EXEC_BACKEND=powershell` 强制；脚本经 ssh→pwsh 7.7.1 跑通全部 62 项检查（真机 Windows 待验收）
-- [x] **grep 远端化**（execute 覆盖，保持元数据零漂移）：远端 `rg --json` + pi 同款解析/格式化；POSIX 后端可用，PowerShell 后端明确拒绝；文件检查 50 项 + 扩展检查 60 项全绿
-- [ ] **M3** 真机 Windows 验收、grep 的 PowerShell 后端、`codemode`、持久 helper 协议
+- [x] **grep 远端化**（execute 覆盖，保持元数据零漂移）：远端 `rg --json` + pi 同款解析/格式化；POSIX（流式 + 提前 kill）与 PowerShell（`& rg @a`）双后端均可用；文件检查 50 项 + 扩展检查 60 项双后端全绿
+- [ ] **M3** 真机 Windows 验收、`codemode`、持久 helper 协议
 - [ ] 真机 B 验收：agent 在 pi 里敲命令，确认落在 B 的 CPU
 
 ## 开发

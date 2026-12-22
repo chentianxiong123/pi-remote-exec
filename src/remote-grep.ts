@@ -24,7 +24,16 @@ import {
 	truncateLine,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { buildSshArgs, mapPath, quote, resolveBackend, runRemote, type RemoteExecConfig } from "./remote-ops.ts";
+import {
+	buildSshArgs,
+	mapPath,
+	psQuote,
+	quote,
+	resolveBackend,
+	runPowerShell,
+	runRemote,
+	type RemoteExecConfig,
+} from "./remote-ops.ts";
 
 const DEFAULT_LIMIT = 100;
 /** Mirrors pi's GREP_MAX_LINE_LENGTH (500) — not exported from the package index. */
@@ -68,7 +77,20 @@ function resolveToCwd(filePath: string, cwd: string): string {
 async function remoteIsDirectory(config: RemoteExecConfig, absolutePath: string): Promise<boolean> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
 	if ((await resolveBackend(config)) === "powershell") {
-		throw new Error("pi-remote-exec: remote grep is not supported with the PowerShell backend yet");
+		const result = await runPowerShell(
+			config,
+			[
+				`$ErrorActionPreference = 'Stop'`,
+				`$p = ${psQuote(remotePath)}`,
+				`if (-not (Test-Path -LiteralPath $p)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
+				`if (Test-Path -LiteralPath $p -PathType Container) { [Console]::Out.Write('dir') } else { [Console]::Out.Write('file') }`,
+			].join("\n"),
+			{ timeout: 60 },
+		);
+		if (result.exitCode !== 0) {
+			throw new Error(result.stderr.trim() || `remote stat failed (exit ${result.exitCode})`);
+		}
+		return result.stdout.toString("utf8").trim() === "dir";
 	}
 	const result = await runRemote(
 		config,
@@ -83,6 +105,41 @@ async function remoteIsDirectory(config: RemoteExecConfig, absolutePath: string)
 		throw new Error(result.stderr.trim() || `remote stat failed (exit ${result.exitCode})`);
 	}
 	return result.stdout.toString("utf8").trim() === "dir";
+}
+
+/** Build the ripgrep argument list (identical for both backends). */
+function buildRgArgs(
+	opts: { pattern: string; glob?: string; ignoreCase?: boolean; literal?: boolean; contextValue: number },
+	target: string,
+): string[] {
+	const args: string[] = ["--no-config", "--json", "--line-number", "--color=never", "--hidden"];
+	if (opts.ignoreCase) args.push("--ignore-case");
+	if (opts.literal) args.push("--fixed-strings");
+	if (opts.glob) args.push("--glob", opts.glob.replace(/^(!?)(?:\.\/)+/, "$1"));
+	if (opts.contextValue > 0) args.push("--context", String(opts.contextValue));
+	args.push("--", opts.pattern, target);
+	return args;
+}
+
+/** PowerShell script that runs rg with a literal argument array and exits with rg's code. */
+function buildPowerShellRgScript(remoteCwd: string | undefined, rgArgs: string[], requireCwd: boolean): string {
+	const argArray = rgArgs.map((a) => psQuote(a)).join(", ");
+	const lines = [
+		`$ErrorActionPreference = 'Stop'`,
+		`try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}`,
+		`if (-not (Get-Command rg -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('pi-remote-exec: ripgrep (rg) not found on the remote host'); exit 127 }`,
+	];
+	if (remoteCwd !== undefined) {
+		lines.push(
+			requireCwd
+				? `try { Set-Location -LiteralPath ${psQuote(remoteCwd)} } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`
+				: `try { Set-Location -LiteralPath ${psQuote(remoteCwd)} } catch { }`,
+		);
+	}
+	lines.push(`$a = @(${argArray})`);
+	lines.push(`& rg @a`);
+	lines.push(`exit $LASTEXITCODE`);
+	return lines.join("\n");
 }
 
 /** Override execute() of pi's grep definition, running ripgrep on the remote over SSH. */
@@ -113,13 +170,7 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 
 			(async () => {
 				try {
-					if ((await resolveBackend(config)) === "powershell") {
-						settle(() =>
-							reject(new Error("pi-remote-exec: remote grep is not supported with the PowerShell backend yet")),
-						);
-						return;
-					}
-
+					const backend = await resolveBackend(config);
 					const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
 					let isDirectory: boolean;
 					try {
@@ -141,44 +192,14 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 						return path.basename(filePath);
 					};
 
-					const rgArgs: string[] = ["--no-config", "--json", "--line-number", "--color=never", "--hidden"];
-					if (ignoreCase) rgArgs.push("--ignore-case");
-					if (literal) rgArgs.push("--fixed-strings");
-					if (glob) rgArgs.push("--glob", glob.replace(/^(!?)(?:\.\/)+/, "$1"));
-					if (contextValue > 0) rgArgs.push("--context", String(contextValue));
-
 					const mappedSearchPath = mapPath(searchPath, config.pathMap);
-					let remoteScript: string;
-					if (isDirectory) {
-						// Directory search: cd to the mapped dir and search "." so output paths stay relative.
-						rgArgs.push("--", pattern, ".");
-						remoteScript = [
-							`cd ${quote(mappedSearchPath)} 2>/dev/null || { printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; }`,
-							`command -v rg >/dev/null 2>&1 || { echo 'pi-remote-exec: ripgrep (rg) not found on the remote host' >&2; exit 127; }`,
-							`exec rg ${rgArgs.map(quote).join(" ")}`,
-						].join("\n");
-					} else {
-						// Single-file search: map the file path itself; run from the mapped process cwd.
-						rgArgs.push("--", pattern, mappedSearchPath);
-						const mappedCwd = mapPath(process.cwd(), config.pathMap);
-						remoteScript = [
-							`cd ${quote(mappedCwd)} 2>/dev/null || true`,
-							`command -v rg >/dev/null 2>&1 || { echo 'pi-remote-exec: ripgrep (rg) not found on the remote host' >&2; exit 127; }`,
-							`exec rg ${rgArgs.map(quote).join(" ")}`,
-						].join("\n");
-					}
+					const target = isDirectory ? "." : mappedSearchPath;
+					const rgArgs = buildRgArgs({ pattern, glob, ignoreCase, literal, contextValue }, target);
 
-					const child = spawn("ssh", [...buildSshArgs(config), config.host, remoteScript], {
-						stdio: ["ignore", "pipe", "pipe"],
-					});
-					const rl = createInterface({ input: child.stdout });
-
-					let stderr = "";
+					// Collector mirrors pi's grep.ts result formatting state machine.
 					let matchCount = 0;
 					let matchLimitReached = false;
 					let linesTruncated = false;
-					let aborted = false;
-					let killedDueToLimit = false;
 					const outputLines: string[] = [];
 					let outputBytes = 0;
 					let outputLineCount = 0;
@@ -186,30 +207,6 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 					let limitHit = false;
 					let trailingContextEnd = 0;
 					let done = false;
-
-					const cleanup = () => {
-						rl.close();
-						signal?.removeEventListener("abort", onAbort);
-					};
-					const stopChild = (dueToLimit = false) => {
-						if (!child.killed) {
-							killedDueToLimit = dueToLimit;
-							child.kill();
-						}
-					};
-					const onAbort = () => {
-						aborted = true;
-						stopChild();
-					};
-					signal?.addEventListener("abort", onAbort, { once: true });
-					child.stderr?.on("data", (chunk) => {
-						stderr += chunk.toString();
-					});
-
-					const finish = () => {
-						done = true;
-						stopChild(true);
-					};
 
 					const pushLine = (filePath: string, lineNumber: number, lineText: string, isMatch: boolean) => {
 						lastFile = filePath;
@@ -225,57 +222,41 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 						outputLineCount++;
 					};
 
-					rl.on("line", (line) => {
-						if (done || !line.trim()) return;
+					/** Feed one rg JSON line; returns true when the match limit proves truncation. */
+					const handleLine = (line: string): boolean => {
+						if (done || !line.trim()) return false;
 						let event: any;
 						try {
 							event = JSON.parse(line);
 						} catch {
-							return;
+							return false;
 						}
 						const isMatch = event.type === "match";
-						if (!isMatch && event.type !== "context") return;
+						if (!isMatch && event.type !== "context") return false;
 						const filePath = decodeRgText(event.data?.path);
 						const lineNumber = event.data?.line_number;
-						if (!filePath || typeof lineNumber !== "number") return;
+						if (!filePath || typeof lineNumber !== "number") return false;
 						const lineText = decodeRgText(event.data?.lines);
 						if (!limitHit) {
 							pushLine(filePath, lineNumber, lineText, isMatch);
-							if (!isMatch) return;
+							if (!isMatch) return false;
 							matchCount++;
 							if (matchCount >= effectiveLimit) {
 								limitHit = true;
 								trailingContextEnd = lineNumber + contextValue;
 							}
-							return;
+							return false;
 						}
 						const inWindow = filePath === lastFile && lineNumber <= trailingContextEnd;
 						if (inWindow) pushLine(filePath, lineNumber, lineText, false);
 						if (isMatch) matchLimitReached = true;
-						if (matchLimitReached && !(inWindow && lineNumber < trailingContextEnd)) finish();
-					});
+						return matchLimitReached && !(inWindow && lineNumber < trailingContextEnd);
+					};
 
-					child.on("error", (error) => {
-						cleanup();
-						settle(() => reject(new Error(`Failed to run remote ripgrep: ${error.message}`)));
-					});
-
-					child.on("close", (code) => {
-						cleanup();
-						if (aborted) {
-							settle(() => reject(new Error("Operation aborted")));
-							return;
-						}
-						if (!killedDueToLimit && code !== 0 && code !== 1) {
-							const errorMsg = stderr.trim() || `ripgrep exited with code ${code}`;
-							settle(() => reject(new Error(errorMsg)));
-							return;
-						}
+					const buildResult = (): GrepResult => {
 						if (matchCount === 0) {
-							settle(() => resolve({ content: [{ type: "text", text: "No matches found" }], details: undefined }));
-							return;
+							return { content: [{ type: "text", text: "No matches found" }], details: undefined };
 						}
-
 						const rawOutput = outputLines.join("\n");
 						const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER }) as ReturnType<
 							typeof truncateHead
@@ -302,12 +283,117 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 							details.linesTruncated = true;
 						}
 						if (notices.length > 0) output += `\n\n[${notices.join(". ")}]`;
-						settle(() =>
-							resolve({
-								content: [{ type: "text", text: output }],
-								details: Object.keys(details).length > 0 ? details : undefined,
-							}),
-						);
+						return {
+							content: [{ type: "text", text: output }],
+							details: Object.keys(details).length > 0 ? details : undefined,
+						};
+					};
+
+					if (backend === "powershell") {
+						// PowerShell path: run rg via -EncodedCommand (no streaming/kill-on-limit; same results).
+						let remoteCwd: string | undefined;
+						if (isDirectory) remoteCwd = mappedSearchPath;
+						else {
+							const mapped = mapPath(process.cwd(), config.pathMap);
+							remoteCwd = mapped;
+						}
+						const script = buildPowerShellRgScript(remoteCwd, rgArgs, isDirectory);
+						let result;
+						try {
+							result = await runPowerShell(config, script, { signal, timeout: 120 });
+						} catch (err) {
+							if (signal?.aborted) {
+								settle(() => reject(new Error("Operation aborted")));
+								return;
+							}
+							settle(() => reject(err as Error));
+							return;
+						}
+						if (result.exitCode !== 0 && result.exitCode !== 1) {
+							const errorMsg = result.stderr.trim() || `ripgrep exited with code ${result.exitCode}`;
+							settle(() => reject(new Error(errorMsg)));
+							return;
+						}
+						for (const line of result.stdout.toString("utf8").split("\n")) {
+							if (handleLine(line)) {
+								done = true;
+								break;
+							}
+						}
+						settle(() => resolve(buildResult()));
+						return;
+					}
+
+					// POSIX path: stream `rg --json` over SSH, kill early once the limit is proven exceeded.
+					let remoteScript: string;
+					if (isDirectory) {
+						remoteScript = [
+							`cd ${quote(mappedSearchPath)} 2>/dev/null || { printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; }`,
+							`command -v rg >/dev/null 2>&1 || { echo 'pi-remote-exec: ripgrep (rg) not found on the remote host' >&2; exit 127; }`,
+							`exec rg ${rgArgs.map(quote).join(" ")}`,
+						].join("\n");
+					} else {
+						const mappedCwd = mapPath(process.cwd(), config.pathMap);
+						remoteScript = [
+							`cd ${quote(mappedCwd)} 2>/dev/null || true`,
+							`command -v rg >/dev/null 2>&1 || { echo 'pi-remote-exec: ripgrep (rg) not found on the remote host' >&2; exit 127; }`,
+							`exec rg ${rgArgs.map(quote).join(" ")}`,
+						].join("\n");
+					}
+
+					const child = spawn("ssh", [...buildSshArgs(config), config.host, remoteScript], {
+						stdio: ["ignore", "pipe", "pipe"],
+					});
+					const rl = createInterface({ input: child.stdout });
+
+					let stderr = "";
+					let aborted = false;
+					let killedDueToLimit = false;
+
+					const cleanup = () => {
+						rl.close();
+						signal?.removeEventListener("abort", onAbort);
+					};
+					const stopChild = (dueToLimit = false) => {
+						if (!child.killed) {
+							killedDueToLimit = dueToLimit;
+							child.kill();
+						}
+					};
+					const onAbort = () => {
+						aborted = true;
+						stopChild();
+					};
+					signal?.addEventListener("abort", onAbort, { once: true });
+					child.stderr?.on("data", (chunk) => {
+						stderr += chunk.toString();
+					});
+
+					rl.on("line", (line) => {
+						if (done) return;
+						if (handleLine(line)) {
+							done = true;
+							stopChild(true);
+						}
+					});
+
+					child.on("error", (error) => {
+						cleanup();
+						settle(() => reject(new Error(`Failed to run remote ripgrep: ${error.message}`)));
+					});
+
+					child.on("close", (code) => {
+						cleanup();
+						if (aborted) {
+							settle(() => reject(new Error("Operation aborted")));
+							return;
+						}
+						if (!killedDueToLimit && code !== 0 && code !== 1) {
+							const errorMsg = stderr.trim() || `ripgrep exited with code ${code}`;
+							settle(() => reject(new Error(errorMsg)));
+							return;
+						}
+						settle(() => resolve(buildResult()));
 					});
 				} catch (err) {
 					settle(() => reject(err as Error));
