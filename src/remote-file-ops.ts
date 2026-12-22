@@ -1,18 +1,30 @@
 /**
- * Remote file operations for pi's read / write / edit tools.
+ * Remote file operations for pi's read / write / edit / ls tools.
  *
- * Each operation is expressed only with POSIX-portable shell primitives (`cat`, `mkdir -p`,
- * `test -r/-w/-e`) that busybox provides, so the remote needs nothing beyond sshd + a shell:
- * no helper binary, no Node, no GNU-only flags.
+ * Two backends, selected automatically from the capability probe (or forced via config.backend):
+ *  - POSIX (Linux/macOS/BSD/Alpine): only portable shell primitives (`cat`, `mkdir -p`,
+ *    `test -r/-w/-e`, `ls -1Ap`) that busybox provides — zero deployment on the remote.
+ *  - PowerShell (native Windows): stock Windows PowerShell (5.1+) via `-EncodedCommand` base64
+ *    (UTF-16LE), so no quoting/escaping through cmd.exe/PowerShell/Git-Bash login shells — also
+ *    zero deployment (Windows ships PowerShell; only the OpenSSH Server feature is needed).
  *
- * Byte-exactness: reads capture `cat` stdout as raw bytes; writes pipe raw bytes into `cat > file`.
- * (No PTY is allocated, so ssh does not transform the stream.)
+ * Byte-exactness: POSIX reads capture `cat` stdout raw; PowerShell reads/writes move base64 over
+ * stdout/stdin so nothing depends on console code pages. No PTY is allocated either way.
  *
  * Paths arriving here are absolute paths on machine A (pi resolves them against the session cwd).
  * They are translated to machine B paths through `config.pathMap` before touching the remote.
  */
 import type { EditOperations, LsOperations, ReadOperations, WriteOperations } from "@earendil-works/pi-coding-agent";
-import { mapPath, quote, runRemote, type RemoteExecConfig, type RemoteRunResult } from "./remote-ops.ts";
+import {
+	mapPath,
+	psQuote,
+	quote,
+	resolveBackend,
+	runPowerShell,
+	runRemote,
+	type RemoteExecConfig,
+	type RemoteRunResult,
+} from "./remote-ops.ts";
 
 const ERROR_MARKER = /^PI_REMOTE_ERR:([A-Z]+)\s*$/m;
 
@@ -39,8 +51,14 @@ function throwIfFailed(result: RemoteRunResult, syscall: string, displayPath: st
 	);
 }
 
+const FILE_OP_TIMEOUT = 60;
+
+// ---------------------------------------------------------------------------------------------
+// POSIX backend (portable sh / busybox)
+// ---------------------------------------------------------------------------------------------
+
 /** POSIX `test` script that exits non-zero with a PI_REMOTE_ERR marker when the check fails. */
-function accessScript(remotePath: string, needWrite: boolean): string {
+function posixAccessScript(remotePath: string, needWrite: boolean): string {
 	const lines = [
 		`p=${quote(remotePath)}`,
 		`if [ ! -e "$p" ]; then printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; fi`,
@@ -53,7 +71,7 @@ function accessScript(remotePath: string, needWrite: boolean): string {
 }
 
 /** POSIX script that validates the file and streams its raw bytes to stdout. */
-function readScript(remotePath: string): string {
+function posixReadScript(remotePath: string): string {
 	return [
 		`p=${quote(remotePath)}`,
 		`if [ ! -e "$p" ]; then printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; fi`,
@@ -64,7 +82,7 @@ function readScript(remotePath: string): string {
 }
 
 /** POSIX script that consumes stdin and writes it to the remote path. */
-function writeScript(remotePath: string): string {
+function posixWriteScript(remotePath: string): string {
 	return [
 		`p=${quote(remotePath)}`,
 		`if [ -d "$p" ]; then printf 'PI_REMOTE_ERR:EISDIR\\n' >&2; exit 1; fi`,
@@ -72,25 +90,86 @@ function writeScript(remotePath: string): string {
 	].join("\n");
 }
 
-const FILE_OP_TIMEOUT = 60;
-
-async function remoteAccess(config: RemoteExecConfig, absolutePath: string, needWrite: boolean): Promise<void> {
+async function posixAccess(config: RemoteExecConfig, absolutePath: string, needWrite: boolean): Promise<void> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
-	const result = await runRemote(config, accessScript(remotePath, needWrite), { timeout: FILE_OP_TIMEOUT });
+	const result = await runRemote(config, posixAccessScript(remotePath, needWrite), { timeout: FILE_OP_TIMEOUT });
 	throwIfFailed(result, "access", absolutePath);
 }
 
-async function remoteReadFile(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
+async function posixReadFile(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
-	const result = await runRemote(config, readScript(remotePath), { timeout: FILE_OP_TIMEOUT });
+	const result = await runRemote(config, posixReadScript(remotePath), { timeout: FILE_OP_TIMEOUT });
 	throwIfFailed(result, "open", absolutePath);
 	return result.stdout;
 }
 
-async function remoteWriteFile(config: RemoteExecConfig, absolutePath: string, content: string): Promise<void> {
+async function posixWriteFile(config: RemoteExecConfig, absolutePath: string, content: string): Promise<void> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
-	const result = await runRemote(config, writeScript(remotePath), {
+	const result = await runRemote(config, posixWriteScript(remotePath), {
 		stdin: Buffer.from(content, "utf8"),
+		timeout: FILE_OP_TIMEOUT,
+	});
+	throwIfFailed(result, "open", absolutePath);
+	return;
+}
+
+// ---------------------------------------------------------------------------------------------
+// PowerShell backend (native Windows, PowerShell 5.1+ / 7+; runs on pwsh on any OS)
+// ---------------------------------------------------------------------------------------------
+
+function psAccessScript(remotePath: string, needWrite: boolean): string {
+	const lines = [
+		`$ErrorActionPreference = 'Stop'`,
+		`$p = ${psQuote(remotePath)}`,
+		`if (-not (Test-Path -LiteralPath $p)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
+		`if (Test-Path -LiteralPath $p -PathType Container) { exit 0 }`,
+		`try { $fs = [IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::Read); $fs.Close() } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+	];
+	if (needWrite) {
+		lines.push(
+			`try { $fs = [IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite); $fs.Close() } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+		);
+	}
+	return lines.join("\n");
+}
+
+function psReadScript(remotePath: string): string {
+	return [
+		`$ErrorActionPreference = 'Stop'`,
+		`$p = ${psQuote(remotePath)}`,
+		`if (-not (Test-Path -LiteralPath $p)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
+		`if (Test-Path -LiteralPath $p -PathType Container) { [Console]::Error.WriteLine('PI_REMOTE_ERR:EISDIR'); exit 1 }`,
+		`try { $bytes = [IO.File]::ReadAllBytes($p) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+		`[Console]::Out.Write([Convert]::ToBase64String($bytes))`,
+	].join("\n");
+}
+
+function psWriteScript(remotePath: string): string {
+	return [
+		`$ErrorActionPreference = 'Stop'`,
+		`$p = ${psQuote(remotePath)}`,
+		`if (Test-Path -LiteralPath $p -PathType Container) { [Console]::Error.WriteLine('PI_REMOTE_ERR:EISDIR'); exit 1 }`,
+		`try { $raw = [Console]::In.ReadToEnd(); $bytes = [Convert]::FromBase64String($raw); [IO.File]::WriteAllBytes($p, $bytes) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+	].join("\n");
+}
+
+async function psAccess(config: RemoteExecConfig, absolutePath: string, needWrite: boolean): Promise<void> {
+	const remotePath = mapPath(absolutePath, config.pathMap);
+	const result = await runPowerShell(config, psAccessScript(remotePath, needWrite), { timeout: FILE_OP_TIMEOUT });
+	throwIfFailed(result, "access", absolutePath);
+}
+
+async function psReadFile(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
+	const remotePath = mapPath(absolutePath, config.pathMap);
+	const result = await runPowerShell(config, psReadScript(remotePath), { timeout: FILE_OP_TIMEOUT });
+	throwIfFailed(result, "open", absolutePath);
+	return Buffer.from(result.stdout.toString("ascii").trim(), "base64");
+}
+
+async function psWriteFile(config: RemoteExecConfig, absolutePath: string, content: string): Promise<void> {
+	const remotePath = mapPath(absolutePath, config.pathMap);
+	const result = await runPowerShell(config, psWriteScript(remotePath), {
+		stdin: Buffer.from(content, "utf8").toString("base64"),
 		timeout: FILE_OP_TIMEOUT,
 	});
 	throwIfFailed(result, "open", absolutePath);
@@ -123,6 +202,53 @@ function sniffImageMime(buffer: Buffer): string | null {
 	return null;
 }
 
+const SNIFF_BYTES = 4100;
+
+async function posixSniffHead(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
+	const remotePath = mapPath(absolutePath, config.pathMap);
+	const result = await runRemote(
+		config,
+		[
+			`p=${quote(remotePath)}`,
+			`if [ -d "$p" ]; then printf 'PI_REMOTE_ERR:EISDIR\\n' >&2; exit 1; fi`,
+			`if [ ! -r "$p" ]; then printf 'PI_REMOTE_ERR:EACCES\\n' >&2; exit 1; fi`,
+			`head -c ${SNIFF_BYTES} "$p"`,
+		].join("\n"),
+		{ timeout: FILE_OP_TIMEOUT },
+	);
+	throwIfFailed(result, "open", absolutePath);
+	return result.stdout;
+}
+
+async function psSniffHead(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
+	const remotePath = mapPath(absolutePath, config.pathMap);
+	const script = [
+		`$ErrorActionPreference = 'Stop'`,
+		`$p = ${psQuote(remotePath)}`,
+		`if (Test-Path -LiteralPath $p -PathType Container) { [Console]::Error.WriteLine('PI_REMOTE_ERR:EISDIR'); exit 1 }`,
+		`try {`,
+		`  $fs = [IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::Read)`,
+		`  try {`,
+		`    $buf = New-Object byte[] ${SNIFF_BYTES}`,
+		`    $n = $fs.Read($buf, 0, ${SNIFF_BYTES})`,
+		`    if ($n -lt 0) { $n = 0 }`,
+		`    $out = New-Object byte[] $n`,
+		`    [Array]::Copy($buf, $out, $n)`,
+		`    [Console]::Out.Write([Convert]::ToBase64String($out))`,
+		`  } finally { $fs.Close() }`,
+		`} catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+	].join("\n");
+	const result = await runPowerShell(config, script, { timeout: FILE_OP_TIMEOUT });
+	throwIfFailed(result, "open", absolutePath);
+	return Buffer.from(result.stdout.toString("ascii").trim(), "base64");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Public factories
+// ---------------------------------------------------------------------------------------------
+
+const isPs = async (config: RemoteExecConfig) => (await resolveBackend(config)) === "powershell";
+
 /**
  * Remote ReadOperations for pi's read tool.
  *
@@ -134,18 +260,18 @@ function sniffImageMime(buffer: Buffer): string | null {
  */
 export function createRemoteReadOperations(config: RemoteExecConfig): ReadOperations {
 	return {
-		access: (absolutePath) => remoteAccess(config, absolutePath, false),
-		readFile: (absolutePath) => remoteReadFile(config, absolutePath),
+		access: async (absolutePath) => {
+			if (await isPs(config)) return psAccess(config, absolutePath, false);
+			return posixAccess(config, absolutePath, false);
+		},
+		readFile: async (absolutePath) => {
+			if (await isPs(config)) return psReadFile(config, absolutePath);
+			return posixReadFile(config, absolutePath);
+		},
 		detectImageMimeType: async (absolutePath) => {
 			if (!IMAGE_EXTENSION.test(absolutePath)) return null;
-			const remotePath = mapPath(absolutePath, config.pathMap);
-			const result = await runRemote(
-				config,
-				[`p=${quote(remotePath)}`, `if [ -d "$p" ]; then printf 'PI_REMOTE_ERR:EISDIR\\n' >&2; exit 1; fi`, `if [ ! -r "$p" ]; then printf 'PI_REMOTE_ERR:EACCES\\n' >&2; exit 1; fi`, `head -c 4100 "$p"`].join("\n"),
-				{ timeout: FILE_OP_TIMEOUT },
-			);
-			throwIfFailed(result, "open", absolutePath);
-			return sniffImageMime(result.stdout);
+			const head = (await isPs(config)) ? await psSniffHead(config, absolutePath) : await posixSniffHead(config, absolutePath);
+			return sniffImageMime(head);
 		},
 	};
 }
@@ -155,34 +281,47 @@ export function createRemoteWriteOperations(config: RemoteExecConfig): WriteOper
 	return {
 		mkdir: async (dir) => {
 			const remoteDir = mapPath(dir, config.pathMap);
-			const result = await runRemote(config, `mkdir -p ${quote(remoteDir)}`, { timeout: FILE_OP_TIMEOUT });
+			const result = (await isPs(config))
+				? await runPowerShell(
+						config,
+						[`$ErrorActionPreference = 'Stop'`, `try { [void][IO.Directory]::CreateDirectory(${psQuote(remoteDir)}) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`].join("\n"),
+						{ timeout: FILE_OP_TIMEOUT },
+					)
+				: await runRemote(config, `mkdir -p ${quote(remoteDir)}`, { timeout: FILE_OP_TIMEOUT });
 			throwIfFailed(result, "mkdir", dir);
 		},
-		writeFile: (absolutePath, content) => remoteWriteFile(config, absolutePath, content),
+		writeFile: async (absolutePath, content) => {
+			if (await isPs(config)) return psWriteFile(config, absolutePath, content);
+			return posixWriteFile(config, absolutePath, content);
+		},
 	};
 }
 
 /** Remote EditOperations for pi's edit tool (read + write, with read/write access check). */
 export function createRemoteEditOperations(config: RemoteExecConfig): EditOperations {
 	return {
-		access: (absolutePath) => remoteAccess(config, absolutePath, true),
-		readFile: (absolutePath) => remoteReadFile(config, absolutePath),
-		writeFile: (absolutePath, content) => remoteWriteFile(config, absolutePath, content),
+		access: async (absolutePath) => {
+			if (await isPs(config)) return psAccess(config, absolutePath, true);
+			return posixAccess(config, absolutePath, true);
+		},
+		readFile: async (absolutePath) => {
+			if (await isPs(config)) return psReadFile(config, absolutePath);
+			return posixReadFile(config, absolutePath);
+		},
+		writeFile: async (absolutePath, content) => {
+			if (await isPs(config)) return psWriteFile(config, absolutePath, content);
+			return posixWriteFile(config, absolutePath, content);
+		},
 	};
 }
 
 /** Remote LsOperations for pi's ls tool (exists / stat / readdir). */
 export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations {
 	// The ls tool calls stat() once per entry; a readdir result already encodes which entries are
-	// directories (ls -p appends '/'), so cache that to avoid one SSH round-trip per entry.
+	// directories ('/' suffix), so cache that to avoid one SSH round-trip per entry.
 	let lastListing: { dir: string; isDir: Map<string, boolean> } | undefined;
 
-	const statRemote = async (absolutePath: string): Promise<{ isDirectory: () => boolean }> => {
-		if (lastListing && absolutePath.startsWith(lastListing.dir.replace(/\/+$/, "") + "/")) {
-			const name = absolutePath.slice(lastListing.dir.replace(/\/+$/, "").length + 1);
-			const cached = lastListing.isDir.get(name);
-			if (cached !== undefined) return { isDirectory: () => cached };
-		}
+	const posixStat = async (absolutePath: string): Promise<boolean> => {
 		const remotePath = mapPath(absolutePath, config.pathMap);
 		const result = await runRemote(
 			config,
@@ -194,28 +333,82 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 			{ timeout: FILE_OP_TIMEOUT },
 		);
 		throwIfFailed(result, "stat", absolutePath);
-		const isDir = result.stdout.toString("utf8").trim() === "dir";
-		return { isDirectory: () => isDir };
+		return result.stdout.toString("utf8").trim() === "dir";
+	};
+
+	const psStat = async (absolutePath: string): Promise<boolean> => {
+		const remotePath = mapPath(absolutePath, config.pathMap);
+		const result = await runPowerShell(
+			config,
+			[
+				`$ErrorActionPreference = 'Stop'`,
+				`$p = ${psQuote(remotePath)}`,
+				`if (-not (Test-Path -LiteralPath $p)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
+				`if (Test-Path -LiteralPath $p -PathType Container) { [Console]::Out.Write('dir') } else { [Console]::Out.Write('file') }`,
+			].join("\n"),
+			{ timeout: FILE_OP_TIMEOUT },
+		);
+		throwIfFailed(result, "stat", absolutePath);
+		return result.stdout.toString("utf8").trim() === "dir";
 	};
 
 	return {
 		exists: async (absolutePath) => {
 			const remotePath = mapPath(absolutePath, config.pathMap);
+			if (await isPs(config)) {
+				const result = await runPowerShell(
+					config,
+					[`$ErrorActionPreference = 'Stop'`, `if (Test-Path -LiteralPath ${psQuote(remotePath)}) { [Console]::Out.Write('YES') } else { [Console]::Out.Write('NO') }`].join("\n"),
+					{ timeout: FILE_OP_TIMEOUT },
+				);
+				throwIfFailed(result, "exists", absolutePath);
+				return result.stdout.toString("utf8").trim() === "YES";
+			}
 			const result = await runRemote(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
 			if (result.exitCode === 0) return true;
 			if (result.exitCode === 1) return false;
 			throwIfFailed(result, "exists", absolutePath);
 			return false;
 		},
-		stat: statRemote,
+		stat: async (absolutePath) => {
+			if (lastListing && absolutePath.startsWith(lastListing.dir.replace(/\/+$/, "") + "/")) {
+				const name = absolutePath.slice(lastListing.dir.replace(/\/+$/, "").length + 1);
+				const cached = lastListing.isDir.get(name);
+				if (cached !== undefined) return { isDirectory: () => cached };
+			}
+			const isDir = (await isPs(config)) ? await psStat(absolutePath) : await posixStat(absolutePath);
+			return { isDirectory: () => isDir };
+		},
 		readdir: async (absolutePath) => {
 			const remotePath = mapPath(absolutePath, config.pathMap);
-			// -1 one per line, -A includes dotfiles (except . and ..), -p appends '/' to directories.
-			const result = await runRemote(config, `ls -1Ap ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
-			throwIfFailed(result, "readdir", absolutePath);
 			const isDir = new Map<string, boolean>();
 			const names: string[] = [];
-			for (const line of result.stdout.toString("utf8").split("\n")) {
+			let raw: string;
+
+			if (await isPs(config)) {
+				const result = await runPowerShell(
+					config,
+					[
+						`$ErrorActionPreference = 'Stop'`,
+						`try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}`,
+						`$p = ${psQuote(remotePath)}`,
+						`if (-not (Test-Path -LiteralPath $p)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
+						`if (-not (Test-Path -LiteralPath $p -PathType Container)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:EISDIR'); exit 1 }`,
+						`try { $entries = [IO.Directory]::GetFileSystemEntries($p) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+						`foreach ($e in $entries) { $name = [IO.Path]::GetFileName($e); if ([IO.Directory]::Exists($e)) { [Console]::Out.WriteLine($name + '/') } else { [Console]::Out.WriteLine($name) } }`,
+					].join("\n"),
+					{ timeout: FILE_OP_TIMEOUT },
+				);
+				throwIfFailed(result, "readdir", absolutePath);
+				raw = result.stdout.toString("utf8");
+			} else {
+				// -1 one per line, -A includes dotfiles (except . and ..), -p appends '/' to directories.
+				const result = await runRemote(config, `ls -1Ap ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
+				throwIfFailed(result, "readdir", absolutePath);
+				raw = result.stdout.toString("utf8");
+			}
+
+			for (const line of raw.split("\n")) {
 				if (!line) continue;
 				const dir = line.endsWith("/");
 				const name = dir ? line.slice(0, -1) : line;

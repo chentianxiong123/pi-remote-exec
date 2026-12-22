@@ -44,6 +44,14 @@ export interface RemoteExecConfig {
 	 * call skips TCP/auth setup. Default: true. Set false if `sshArgs` already manages multiplexing.
 	 */
 	controlMaster?: boolean;
+	/**
+	 * File-operations backend: "posix" (cat/test/mkdir over a POSIX shell) or "powershell"
+	 * (Windows-native: powershell -EncodedCommand). "auto" probes the remote and picks Windows →
+	 * powershell, otherwise posix. Default: "auto".
+	 */
+	backend?: "auto" | "posix" | "powershell";
+	/** Command name/path for PowerShell on the remote when the powershell backend is used. Default "powershell". */
+	powershellPath?: string;
 }
 
 /** Single-quote a string for safe use as one shell token. */
@@ -51,13 +59,23 @@ export function quote(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Apply the first matching path-map prefix to a path; pass through when nothing matches. */
+/**
+ * Apply the first matching path-map prefix to a path; pass through when nothing matches.
+ * Separators are normalized: a mapped A/B pair may mix POSIX "/" and Windows "\" (e.g.
+ * `C:\work=/work` turns `C:\work\a\b.txt` into `/work/a/b.txt`).
+ */
 export function mapPath(path: string, pathMap: RemoteExecConfig["pathMap"]): string {
 	if (!pathMap || pathMap.length === 0) return path;
 	for (const [from, to] of pathMap) {
-		if (path === from || path.startsWith(from.replace(/\/+$/, "") + "/")) {
-			return to.replace(/\/+$/, "") + path.slice(from.length);
-		}
+		const fromNorm = from.replace(/[\\/]+$/, "");
+		if (!fromNorm) continue;
+		if (!path.startsWith(fromNorm)) continue;
+		const sep = path[fromNorm.length];
+		if (path.length !== fromNorm.length && sep !== "/" && sep !== "\\") continue;
+		const toNorm = to.replace(/[\\/]+$/, "");
+		const outSep = toNorm.includes("\\") ? "\\" : "/";
+		const rest = path.slice(fromNorm.length).replace(/[\\/]+/g, outSep);
+		return toNorm + rest;
 	}
 	return path;
 }
@@ -190,12 +208,37 @@ export function runRemote(config: RemoteExecConfig, script: string, options: Rem
 // ---------------------------------------------------------------------------------------------
 
 export interface RemoteCapabilities {
-	/** `uname -s` on the remote ("Linux", "Darwin", ...), or "unknown" when probing failed. */
+	/** `uname -s` on the remote ("Linux", "Darwin", ...), "Windows" when PowerShell answered, or "unknown". */
 	os: string;
 	/** The remote account's login shell, as reported by the remote ($SHELL / $0). */
 	loginShell: string;
 	/** Whether `bash` is available on the remote PATH. */
 	hasBash: boolean;
+	/** Whether the remote answered the PowerShell marker probe. */
+	hasPowerShell: boolean;
+	/** File-operations backend chosen for this remote. */
+	backend: "posix" | "powershell";
+}
+
+/** PowerShell single-quoted string literal ('' escapes a quote; everything else is literal). */
+export function psQuote(value: string): string {
+	return `'${value.replace(/'/g, "''")}'`;
+}
+
+/**
+ * Run a PowerShell script on the remote via `-EncodedCommand` (base64 of UTF-16LE).
+ * The base64 blob contains only [A-Za-z0-9+/=], so it survives cmd.exe, PowerShell or bash login
+ * shells untouched — no quoting/escaping hell on the remote.
+ */
+export function runPowerShell(
+	config: RemoteExecConfig,
+	script: string,
+	options: RemoteRunOptions = {},
+): Promise<RemoteRunResult> {
+	const encoded = Buffer.from(script, "utf16le").toString("base64");
+	const launcher = config.powershellPath ?? "powershell";
+	const command = `${launcher} -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+	return runRemote(config, command, options);
 }
 
 const probeCache = new WeakMap<RemoteExecConfig, Promise<RemoteCapabilities>>();
@@ -215,13 +258,33 @@ export function probeCapabilities(config: RemoteExecConfig): Promise<RemoteCapab
 			const result = await runRemote(config, script, { timeout: 15 });
 			const out = result.stdout.toString("utf8");
 			const field = (name: string) => new RegExp(`^${name}=(.*)$`, "m").exec(out)?.[1]?.trim() ?? "";
-			return {
-				os: field("os") || "unknown",
-				loginShell: field("shell"),
-				hasBash: field("bash").length > 0,
-			};
+			let os = field("os") || "unknown";
+			const loginShell = field("shell");
+			const hasBash = field("bash").length > 0;
+
+			if (os === "unknown") {
+				// POSIX probe produced nothing usable — likely native Windows (cmd/PowerShell).
+				try {
+					const marker = await runPowerShell(config, `[Console]::Out.Write('PIREMOTE_PS_OK')`, { timeout: 15 });
+					if (marker.stdout.toString("utf8").includes("PIREMOTE_PS_OK")) {
+						return { os: "Windows", loginShell, hasBash, hasPowerShell: true, backend: "powershell" };
+					}
+				} catch {
+					// fall through to unknown
+				}
+			}
+			return { os, loginShell, hasBash, hasPowerShell: false, backend: "posix" };
 		} catch {
-			return { os: "unknown", loginShell: "", hasBash: false };
+			// The POSIX probe itself failed to run (e.g. Windows cmd shell rejects it).
+			try {
+				const marker = await runPowerShell(config, `[Console]::Out.Write('PIREMOTE_PS_OK')`, { timeout: 15 });
+				if (marker.stdout.toString("utf8").includes("PIREMOTE_PS_OK")) {
+					return { os: "Windows", loginShell: "", hasBash: false, hasPowerShell: true, backend: "powershell" };
+				}
+			} catch {
+				// ignore
+			}
+			return { os: "unknown", loginShell: "", hasBash: false, hasPowerShell: false, backend: "posix" };
 		}
 	})();
 	probeCache.set(config, promise);
@@ -237,6 +300,13 @@ export async function resolveRemoteShell(config: RemoteExecConfig): Promise<stri
 	if (config.autoShell === false) return undefined;
 	const caps = await probeCapabilities(config);
 	return caps.hasBash ? "bash" : undefined;
+}
+
+/** Resolve the file-operations backend for this config (explicit override or probed). */
+export async function resolveBackend(config: RemoteExecConfig): Promise<"posix" | "powershell"> {
+	if (config.backend && config.backend !== "auto") return config.backend;
+	const caps = await probeCapabilities(config);
+	return caps.backend;
 }
 
 /**

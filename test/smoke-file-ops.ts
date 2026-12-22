@@ -23,6 +23,7 @@ import {
 } from "../src/remote-file-ops.ts";
 import {
 	createRemoteBashOperations,
+	mapPath,
 	probeCapabilities,
 	quote,
 	runRemote,
@@ -45,6 +46,10 @@ const config: RemoteExecConfig = {
 	host,
 	sshArgs,
 	pathMap: [["/pi-work", remoteWork]],
+	// Optional overrides for exercising the PowerShell backend against a local pwsh:
+	//   PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=/tmp/pwsh-portable/pwsh
+	backend: (process.env.PIREMOTE_TEST_BACKEND as RemoteExecConfig["backend"]) || undefined,
+	powershellPath: process.env.PIREMOTE_TEST_PWSH || undefined,
 };
 
 const ctx = { cwd: "/pi-work" } as any;
@@ -73,10 +78,19 @@ function textOf(result: any): string {
 }
 
 async function main() {
+	console.log(`\n=== pathMap unit checks ===`);
+	expect(mapPath("/pi-work/a.txt", [["/pi-work", "/tmp/pi-work"]]) === "/tmp/pi-work/a.txt", "posix->posix map", mapPath("/pi-work/a.txt", [["/pi-work", "/tmp/pi-work"]]));
+	expect(mapPath("/pi-work", [["/pi-work", "/tmp/pi-work"]]) === "/tmp/pi-work", "exact prefix map");
+	expect(mapPath("C:\\work\\a\\b.txt", [["C:\\work", "/work"]]) === "/work/a/b.txt", "windows->posix map normalizes separators", mapPath("C:\\work\\a\\b.txt", [["C:\\work", "/work"]]));
+	expect(mapPath("/work/a/b.txt", [["/work", "C:\\work"]]) === "C:\\work\\a\\b.txt", "posix->windows map normalizes separators", mapPath("/work/a/b.txt", [["/work", "C:\\work"]]));
+	expect(mapPath("/other/a.txt", [["/pi-work", "/tmp/pi-work"]]) === "/other/a.txt", "unmatched path passes through");
+	expect(mapPath("/pi-work-extra/a", [["/pi-work", "/tmp/pi-work"]]) === "/pi-work-extra/a", "prefix must match at separator boundary");
+
 	console.log(`\n=== capability probe ===`);
 	const caps = await probeCapabilities(config);
 	console.log(JSON.stringify(caps));
 	expect(caps.os === "Linux" || caps.os === "Darwin", "probe identifies remote OS", JSON.stringify(caps));
+	console.log(`backend in use: ${config.backend && config.backend !== "auto" ? config.backend : caps.backend}`);
 
 	console.log(`\n=== write ===`);
 	const content = "alpha\nbeta\ngamma\n日本語 🚀\n";

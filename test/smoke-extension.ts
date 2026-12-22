@@ -30,6 +30,8 @@ const sshArgs = [
 process.env.PI_REMOTE_EXEC_HOST = host;
 process.env.PI_REMOTE_EXEC_SSH_ARGS = sshArgs;
 process.env.PI_REMOTE_EXEC_PATH_MAP = "/ext-work=/tmp/ext-work";
+if (process.env.PIREMOTE_TEST_BACKEND) process.env.PI_REMOTE_EXEC_BACKEND = process.env.PIREMOTE_TEST_BACKEND;
+if (process.env.PIREMOTE_TEST_PWSH) process.env.PI_REMOTE_EXEC_POWERSHELL = process.env.PIREMOTE_TEST_PWSH;
 
 type Registered = { definition: any };
 const registered = new Map<string, Registered>();

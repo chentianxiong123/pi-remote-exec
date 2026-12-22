@@ -19,6 +19,8 @@
  *   PI_REMOTE_EXEC_PATH_MAP    path prefix mapping, "localA=remoteB,localC=remoteD"
  *   PI_REMOTE_EXEC_SHELL       remote shell, e.g. "bash"; "login" = never auto-pick bash
  *                              (unset = probe remote and use bash when available)
+ *   PI_REMOTE_EXEC_BACKEND     file-ops backend: "auto" (default; probe) | "posix" | "powershell"
+ *   PI_REMOTE_EXEC_POWERSHELL  PowerShell executable on the remote (default "powershell")
  */
 import {
 	createBashToolDefinition,
@@ -61,12 +63,19 @@ function loadConfig(): RemoteExecConfig | null {
 	const remoteShell = rawShell && rawShell !== "login" ? rawShell : undefined;
 	const autoShell = rawShell === "login" ? false : true;
 
+	const rawBackend = process.env.PI_REMOTE_EXEC_BACKEND?.trim();
+	const backend =
+		rawBackend === "posix" || rawBackend === "powershell" || rawBackend === "auto" ? rawBackend : undefined;
+	const powershellPath = process.env.PI_REMOTE_EXEC_POWERSHELL?.trim() || undefined;
+
 	return {
 		host,
 		sshArgs,
 		pathMap: pathMap.length > 0 ? pathMap : undefined,
 		remoteShell,
 		autoShell,
+		backend,
+		powershellPath,
 	};
 }
 
