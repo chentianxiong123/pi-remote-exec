@@ -1,9 +1,9 @@
 /**
  * Environment configuration for pi-remote-exec (pure parsing, no pi imports → unit-testable).
  */
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { RemoteExecConfig } from "./remote-ops.ts";
 
 /**
@@ -145,6 +145,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): RemoteExecConfig | null {
  * host uses). Precedence: per-host file > global env > auto-detection.
  */
 export interface HostFileConfig {
+	/** SSH arguments string (same syntax as PI_REMOTE_EXEC_SSH_ARGS). Overrides env when set. */
+	sshArgs?: string;
+	/** A prefix → B prefix map. Merged over the env pathMap (file wins on the same A prefix). */
+	pathMap?: Record<string, string>;
+	/** B workspace directory; the session cwd is mapped here at activation (beats pass-through). */
+	remoteCwd?: string;
 	/** "login" = force login shell; "auto" = auto-detect; anything else = explicit shell path/name. */
 	shell?: string;
 	/** "auto" | "posix" | "powershell" — file-operations backend. */
@@ -177,33 +183,91 @@ export function hostConfigPath(env: NodeJS.ProcessEnv): string {
 	return join(home, "config.json");
 }
 
-/** Read $PI_REMOTE_EXEC_HOME/config.json (default) and pull out this host's entry. Never throws. */
-export function loadHostConfig(host: string, env: NodeJS.ProcessEnv = process.env): HostConfigResult {
+/** Parse the whole profile store ($PI_REMOTE_EXEC_HOME/config.json). Never throws. */
+export function loadAllHostConfigs(env: NodeJS.ProcessEnv = process.env): { hosts: Record<string, HostFileConfig>; error?: string; path: string } {
 	const path = hostConfigPath(env);
 	let raw: string;
 	try {
 		raw = readFileSync(path, "utf8");
 	} catch {
-		return { path }; // no file (or unreadable) → no overrides, silently
+		return { hosts: {}, path }; // no file (or unreadable) → no profiles, silently
 	}
 	try {
 		const parsed = JSON.parse(raw);
-		const hosts = parsed?.hosts;
-		if (!hosts || typeof hosts !== "object" || Array.isArray(hosts)) {
-			return { path, error: "expected an object at \"hosts\"" };
+		const hostsRaw = parsed?.hosts;
+		if (!hostsRaw || typeof hostsRaw !== "object" || Array.isArray(hostsRaw)) {
+			return { hosts: {}, path, error: "expected an object at \"hosts\"" };
 		}
-		const entry = (hosts as Record<string, unknown>)[host];
-		if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-			return { path };
+		const hosts: Record<string, HostFileConfig> = {};
+		for (const [key, value] of Object.entries(hostsRaw as Record<string, unknown>)) {
+			if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+			const e = value as Record<string, unknown>;
+			const entry: HostFileConfig = {};
+			if (typeof e.shell === "string") entry.shell = e.shell;
+			if (typeof e.backend === "string") entry.backend = e.backend;
+			if (typeof e.powershell === "string") entry.powershell = e.powershell;
+			if (typeof e.sshArgs === "string") entry.sshArgs = e.sshArgs;
+			if (typeof e.remoteCwd === "string") entry.remoteCwd = e.remoteCwd;
+			if (e.pathMap && typeof e.pathMap === "object" && !Array.isArray(e.pathMap)) {
+				const pm: Record<string, string> = {};
+				for (const [from, to] of Object.entries(e.pathMap as Record<string, unknown>)) {
+					if (typeof to === "string") pm[from] = to;
+				}
+				if (Object.keys(pm).length > 0) entry.pathMap = pm;
+			}
+			hosts[key] = entry;
 		}
-		const out: HostFileConfig = {};
-		const e = entry as Record<string, unknown>;
-		if (typeof e.shell === "string") out.shell = e.shell;
-		if (typeof e.backend === "string") out.backend = e.backend;
-		if (typeof e.powershell === "string") out.powershell = e.powershell;
-		return { path, entry: out };
+		return { hosts, path };
 	} catch (e) {
-		return { path, error: e instanceof Error ? e.message : String(e) };
+		return { hosts: {}, path, error: e instanceof Error ? e.message : String(e) };
+	}
+}
+
+/** Read this host's profile entry from the store. Never throws. */
+export function loadHostConfig(host: string, env: NodeJS.ProcessEnv = process.env): HostConfigResult {
+	const store = loadAllHostConfigs(env);
+	return { entry: store.hosts[host], error: store.error, path: store.path };
+}
+
+/**
+ * Merge-write one target profile entry (read-modify-write; creates the dir/file as needed).
+ * Refuses to write over a malformed existing file (errors instead of silently discarding it).
+ */
+export function saveHostConfigEntry(
+	host: string,
+	patch: HostFileConfig,
+	env: NodeJS.ProcessEnv = process.env,
+): { ok: boolean; path: string; error?: string } {
+	const path = hostConfigPath(env);
+	try {
+		mkdirSync(dirname(path), { recursive: true });
+		let store: Record<string, unknown> = {};
+		if (existsSync(path)) {
+			try {
+				store = JSON.parse(readFileSync(path, "utf8"));
+			} catch {
+				return { ok: false, path, error: "existing file is not valid JSON — fix it manually first" };
+			}
+		}
+		const hosts =
+			store.hosts && typeof store.hosts === "object" && !Array.isArray(store.hosts)
+				? (store.hosts as Record<string, unknown>)
+				: {};
+		const existing =
+			hosts[host] && typeof hosts[host] === "object" && !Array.isArray(hosts[host])
+				? (hosts[host] as Record<string, unknown>)
+				: {};
+		const merged: Record<string, unknown> = { ...existing };
+		for (const [k, v] of Object.entries(patch)) {
+			if (v === undefined) delete merged[k];
+			else merged[k] = v;
+		}
+		hosts[host] = merged;
+		store.hosts = hosts;
+		writeFileSync(path, JSON.stringify(store, null, 2) + "\n");
+		return { ok: true, path };
+	} catch (e) {
+		return { ok: false, path, error: e instanceof Error ? e.message : String(e) };
 	}
 }
 
@@ -215,6 +279,21 @@ export function loadHostConfig(host: string, env: NodeJS.ProcessEnv = process.en
 export function applyHostConfig(opts: RemoteExecOptions, entry?: HostFileConfig): RemoteExecOptions {
 	if (!entry) return opts;
 	const out: RemoteExecOptions = { ...opts };
+	if (entry.sshArgs !== undefined) {
+		const t = entry.sshArgs.trim();
+		out.sshArgs = t ? shellSplit(t) : undefined;
+	}
+	if (entry.pathMap !== undefined) {
+		// Merge: env entries first, file entries override on the same A prefix (file > env).
+		const merged = new Map<string, string>();
+		for (const [from, to] of opts.pathMap ?? []) merged.set(from, to);
+		for (const [from, to] of Object.entries(entry.pathMap)) {
+			const f = from.trim();
+			const t = (to ?? "").trim();
+			if (f && t) merged.set(f, t);
+		}
+		out.pathMap = merged.size > 0 ? [...merged.entries()] : undefined;
+	}
 	if (entry.shell !== undefined) {
 		const raw = entry.shell.trim();
 		if (raw === "login") {

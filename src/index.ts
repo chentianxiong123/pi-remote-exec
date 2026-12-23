@@ -38,7 +38,18 @@ import {
 	createWriteToolDefinition,
 	type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { applyHostConfig, hostConfigPath, loadConfig, loadHostConfig, loadOptions, shellSplit } from "./config.ts";
+import {
+	applyHostConfig,
+	hostConfigPath,
+	loadAllHostConfigs,
+	loadConfig,
+	loadHostConfig,
+	loadOptions,
+	saveHostConfigEntry,
+	shellSplit,
+	type HostFileConfig,
+} from "./config.ts";
+import { defaultSshConfigPath, listSshAliases } from "./ssh-config.ts";
 import {
 	createRemoteEditOperations,
 	createRemoteFindOperations,
@@ -135,6 +146,13 @@ export default function (pi: ExtensionAPI) {
 			ctx?.ui?.notify(`pi-remote-exec: ignoring ${hostCfg.path} (${hostCfg.error})`, "warning");
 		}
 		const opts = applyHostConfig(loadOptions(process.env), hostCfg.entry);
+		// remoteCwd: map the session cwd onto B's workspace directory (beats pass-through; mapPath is
+		// first-match-wins, so this entry goes first).
+		const remoteCwd = hostCfg.entry?.remoteCwd?.trim();
+		if (remoteCwd) {
+			const sessionCwd = ctx?.cwd || process.cwd();
+			opts.pathMap = [[sessionCwd, remoteCwd], ...(opts.pathMap ?? [])];
+		}
 		return {
 			config: { ...opts, host, sshArgs: extraSshArgs ?? opts.sshArgs },
 			shellSource:
@@ -167,6 +185,15 @@ export default function (pi: ExtensionAPI) {
 		activeConfig = config;
 		remoteProfile = null;
 		remoteMcp = null;
+		// Record the target in the session (custom entry, never sent to the model) so sessions are
+		// traceable after the fact — the "record" half of the tmux-style target model.
+		if (typeof pi.appendEntry === "function") {
+			try {
+				pi.appendEntry("pi-remote-exec", { host: config.host });
+			} catch {
+				/* best-effort */
+			}
+		}
 		const mappedCwd = mapSessionCwd(config, cwd);
 		const ok = await ensureProfile(config, mappedCwd);
 		if (!ok) {
@@ -198,15 +225,32 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("remote-exec", {
-		description: "Toggle remote execution: /remote-exec [status|on <host> [ssh args...]|off]",
+		description:
+			"Remote execution: /remote-exec [status|ls|setup <alias> [remoteCwd]|on <host> [ssh args...]|off] — or just /remote-exec <alias>",
 		getArgumentCompletions: (prefix: string) => {
-			const items = ["status", "on", "off"].filter((v) => v.startsWith(prefix));
+			const kws = ["status", "on", "off", "ls", "setup"].filter((v) => v.startsWith(prefix));
+			const aliases = listSshAliases(process.env.PI_REMOTE_EXEC_SSH_CONFIG?.trim() || undefined).filter((a) =>
+				a.startsWith(prefix),
+			);
+			const items = [...new Set([...kws, ...aliases])];
 			return items.length > 0 ? items.map((value) => ({ value, label: value })) : null;
 		},
 		handler: async (args: string, ctx: any) => {
 			const tokens = shellSplit(args.trim());
-			const sub = tokens[0] || "status";
 			const cwd = ctx?.cwd || process.cwd();
+
+			// Normalize: keywords dispatch directly; anything else is a bare target alias (→ `on <alias>`).
+			const kw = tokens[0] || "status";
+			const isKeyword = ["status", "on", "off", "ls", "setup"].includes(kw);
+			const sub = isKeyword ? kw : "on";
+			const argHost = isKeyword ? tokens[1] : tokens[0];
+			const argSshArgs = isKeyword
+				? tokens.length > 2
+					? tokens.slice(2)
+					: undefined
+				: tokens.length > 1
+					? tokens.slice(1)
+					: undefined;
 
 			if (sub === "status") {
 				if (activeConfig) {
@@ -214,7 +258,7 @@ export default function (pi: ExtensionAPI) {
 				} else {
 					// Surface the per-host config location so users can find/inspect it without side effects.
 					ctx.ui.notify(
-						`pi-remote-exec: OFF — tools are local. Per-host config (optional): ${hostConfigPath(process.env)}. Usage: /remote-exec on <host> [ssh args...]`,
+						`pi-remote-exec: OFF — tools are local. Target profiles: ${hostConfigPath(process.env)}. Try: /remote-exec ls`,
 						"info",
 					);
 				}
@@ -224,23 +268,68 @@ export default function (pi: ExtensionAPI) {
 				await deactivate(cwd, ctx);
 				return;
 			}
-			if (sub === "on") {
-				const argHost = tokens[1];
-				const argSshArgs = tokens.length > 2 ? tokens.slice(2) : undefined;
-				const host = argHost ?? process.env.PI_REMOTE_EXEC_HOST?.trim();
-				if (!host) {
-					ctx.ui.notify(
-						usageError("Usage: /remote-exec on <user@host> [ssh args...]  (or set PI_REMOTE_EXEC_HOST)"),
-						"error",
-					);
-					return;
+			if (sub === "ls") {
+				const sshCfgPath = process.env.PI_REMOTE_EXEC_SSH_CONFIG?.trim() || undefined;
+				const aliases = listSshAliases(sshCfgPath);
+				const store = loadAllHostConfigs(process.env);
+				const all = [...aliases, ...Object.keys(store.hosts).filter((k) => !aliases.includes(k))];
+				const lines = [
+					`pi-remote-exec targets — ssh aliases (${sshCfgPath ?? defaultSshConfigPath()}) + profiles (${store.path}):`,
+				];
+				if (store.error) lines.push(`  ! profile file error: ${store.error}`);
+				if (all.length === 0) lines.push("  (no ssh Host aliases found and no profiles)");
+				for (const key of all) {
+					const p = store.hosts[key];
+					if (!p) {
+						lines.push(`  · ${key.padEnd(16)} no profile — defaults apply`);
+					} else {
+						const bits: string[] = [];
+						if (p.remoteCwd) bits.push(`cwd=${p.remoteCwd}`);
+						if (p.pathMap) bits.push(`pathMap=${Object.keys(p.pathMap).length} entr(y/ies)`);
+						if (p.shell) bits.push(`shell=${p.shell}`);
+						if (p.backend) bits.push(`backend=${p.backend}`);
+						if (p.powershell) bits.push(`pwsh=${p.powershell}`);
+						if (p.sshArgs) bits.push("sshArgs=yes");
+						lines.push(`  ✓ ${key.padEnd(16)} ${bits.join("  ") || "(defaults)"}`);
+					}
 				}
-				const { config, shellSource } = resolveHostConfig(host, ctx, argSshArgs);
-				activeShellSource = shellSource;
-				await activate(config, cwd, ctx);
+				lines.push("  ✓ = profile exists · create one: /remote-exec setup <alias> [remoteCwd]");
+				ctx.ui.notify(lines.join("\n"), "info");
 				return;
 			}
-			ctx.ui.notify("Usage: /remote-exec [status | on <host> [ssh args...] | off]", "warning");
+			if (sub === "setup") {
+				const alias = argHost;
+				if (!alias) {
+					ctx.ui.notify(usageError("Usage: /remote-exec setup <alias> [remoteCwd]  — writes the target profile"), "error");
+					return;
+				}
+				const remoteCwd = argSshArgs?.[0]?.trim();
+				const patch: HostFileConfig = remoteCwd ? { remoteCwd } : {};
+				const res = saveHostConfigEntry(alias, patch, process.env);
+				if (!res.ok) {
+					ctx.ui.notify(`pi-remote-exec: setup failed: ${res.error}`, "error");
+					return;
+				}
+				ctx.ui.notify(
+					remoteCwd
+						? `pi-remote-exec: saved profile for ${alias} → ${res.path} (remoteCwd=${remoteCwd}). Activate: /remote-exec ${alias}`
+						: `pi-remote-exec: profile for ${alias} created at ${res.path}. Set a workspace: /remote-exec setup ${alias} <remote-path>`,
+					"info",
+				);
+				return;
+			}
+			// sub === "on" (explicit or via bare alias)
+			const host = argHost ?? process.env.PI_REMOTE_EXEC_HOST?.trim();
+			if (!host) {
+				ctx.ui.notify(
+					usageError("Usage: /remote-exec <alias> | on <user@host> [ssh args...]  (or set PI_REMOTE_EXEC_HOST; /remote-exec ls lists aliases)"),
+					"error",
+				);
+				return;
+			}
+			const { config, shellSource } = resolveHostConfig(host, ctx, argSshArgs);
+			activeShellSource = shellSource;
+			await activate(config, cwd, ctx);
 		},
 	});
 

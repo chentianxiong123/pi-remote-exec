@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, shellSplit } from "../src/config.ts";
+import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, saveHostConfigEntry, shellSplit } from "../src/config.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -130,6 +130,69 @@ console.log("\n=== per-host config file ($PI_REMOTE_EXEC_HOME/config.json) ===")
 	writeFileSync(file, JSON.stringify({ hosts: [] }));
 	r = loadHostConfig("win11", envWith(homeDir));
 	expect(r.error !== undefined, "hosts not an object → error");
+
+	rmSync(homeDir, { recursive: true, force: true });
+}
+
+console.log("\n=== target profile: extended fields (sshArgs/pathMap/remoteCwd) + save ===");
+{
+	const homeDir = mkdtempSync(join(tmpdir(), "pire-hostcfg2-"));
+	const env = { PI_REMOTE_EXEC_HOME: homeDir } as NodeJS.ProcessEnv;
+	const file = join(homeDir, "config.json");
+
+	writeFileSync(
+		file,
+		JSON.stringify({
+			hosts: {
+				win11: {
+					sshArgs: "-i \"/my keys/id\" -p 2201",
+					pathMap: { "/mnt/shared/pi-remote-exec": "C:/Users/a1/pire-work" },
+					remoteCwd: "C:/Users/a1/pire-work",
+					shell: "auto",
+					backend: "auto",
+				},
+				bad: { pathMap: { ok: 42, good: "x" }, remoteCwd: 99 },
+			},
+		}),
+	);
+
+	const r = loadHostConfig("win11", env);
+	expect(r.entry?.sshArgs === "-i \"/my keys/id\" -p 2201", "sshArgs parsed", JSON.stringify(r.entry));
+	expect(r.entry?.remoteCwd === "C:/Users/a1/pire-work", "remoteCwd parsed");
+	expect(r.entry?.pathMap?.["/mnt/shared/pi-remote-exec"] === "C:/Users/a1/pire-work", "pathMap object parsed");
+
+	const bad = loadHostConfig("bad", env);
+	expect(bad.entry?.pathMap?.good === "x" && bad.entry?.pathMap?.ok === undefined, "non-string pathMap value dropped");
+	expect(bad.entry?.remoteCwd === undefined, "non-string remoteCwd dropped");
+
+	// applyHostConfig: sshArgs replaces; pathMap merges (env first, file wins on same A prefix).
+	const envOpts = loadOptions({
+		PI_REMOTE_EXEC_SSH_ARGS: "-o Foo=1",
+		PI_REMOTE_EXEC_PATH_MAP: "/a=/env-b,/shared=/env-shared",
+	} as NodeJS.ProcessEnv);
+	const merged = applyHostConfig(envOpts, {
+		sshArgs: "-p 2201",
+		pathMap: { "/shared": "/file-shared", "/new": "/file-new" },
+	});
+	expect(merged.sshArgs !== undefined && eq(merged.sshArgs, ["-p", "2201"]), "file sshArgs replaces env sshArgs", JSON.stringify(merged.sshArgs));
+	expect(
+		merged.pathMap !== undefined && eq(merged.pathMap, [["/a", "/env-b"], ["/shared", "/file-shared"], ["/new", "/file-new"]]),
+		"pathMap merged: env + file (file wins same prefix)",
+		JSON.stringify(merged.pathMap),
+	);
+
+	// saveHostConfigEntry: create, merge (preserve other fields/entries), refuse malformed.
+	const res1 = saveHostConfigEntry("debian", { remoteCwd: "/home/dev/work" }, env);
+	expect(res1.ok === true, "saveHostConfigEntry creates file");
+	expect(loadHostConfig("debian", env).entry?.remoteCwd === "/home/dev/work", "saved remoteCwd readable");
+	const res2 = saveHostConfigEntry("debian", { shell: "auto" }, env);
+	expect(res2.ok === true, "second save ok");
+	const d2 = loadHostConfig("debian", env);
+	expect(d2.entry?.remoteCwd === "/home/dev/work" && d2.entry?.shell === "auto", "merge preserves existing fields");
+	expect(loadHostConfig("win11", env).entry?.remoteCwd === "C:/Users/a1/pire-work", "other entries untouched by merge");
+	writeFileSync(file, "{ broken");
+	const res3 = saveHostConfigEntry("x", { remoteCwd: "/y" }, env);
+	expect(res3.ok === false && typeof res3.error === "string", "save refuses malformed existing file", JSON.stringify(res3));
 
 	rmSync(homeDir, { recursive: true, force: true });
 }

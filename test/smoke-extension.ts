@@ -8,9 +8,9 @@
  *
  * Usage: node test/smoke-extension.ts [ssh-target] [port]
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	createBashToolDefinition,
 	createEditToolDefinition,
@@ -230,7 +230,11 @@ try {
 	expect(inert.commands.has("remote-exec"), "inert: /remote-exec command still available");
 	const noHost = { cwd, ui: { notify: (msg: string, level: string) => inertNotes.push({ msg, level }) } } as any;
 	await inert.commands.get("remote-exec").handler("on", noHost);
-	expect(inertNotes.some((n) => n.msg.includes("Usage: /remote-exec on <user@host>")), "on without host shows usage");
+	expect(
+		inertNotes.some((n) => n.msg.includes("Usage: /remote-exec") && n.msg.includes("on <user@host>")),
+		"on without host shows usage",
+		JSON.stringify(inertNotes),
+	);
 	expect(inert.registered.size === 0, "on without host registers nothing");
 } finally {
 	if (savedEnv.host !== undefined) process.env.PI_REMOTE_EXEC_HOST = savedEnv.host;
@@ -270,6 +274,57 @@ try {
 	expect(textOf(fr).includes("flag-mode remote"), "flag: read confirms remote write", textOf(fr));
 } finally {
 	if (savedHost !== undefined) process.env.PI_REMOTE_EXEC_HOST = savedHost;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 5. target manager: /remote-exec ls + setup + bare-alias activation
+// ---------------------------------------------------------------------------------------------
+console.log("\n=== target manager: ls / setup / bare alias ===");
+{
+	const savedSshCfg = process.env.PI_REMOTE_EXEC_SSH_CONFIG;
+	const savedHome = process.env.PI_REMOTE_EXEC_HOME;
+	const sshFixture = join(mkdtempSync(join(tmpdir(), "pire-sshh-")), "config");
+	const homeDir = mkdtempSync(join(tmpdir(), "pire-home-"));
+	writeFileSync(sshFixture, "Host pilotest\n  HostName localhost\nHost another-box\n");
+	process.env.PI_REMOTE_EXEC_SSH_CONFIG = sshFixture;
+	process.env.PI_REMOTE_EXEC_HOME = homeDir;
+	try {
+		// ls: fixture aliases listed, none profiled yet.
+		notifications.length = 0;
+		await runCommand("ls");
+		const lsOut = lastMsg();
+		expect(lsOut.includes("pilotest") && lsOut.includes("another-box"), "ls lists ssh config aliases", lsOut);
+		expect(lsOut.includes("· pilotest") && lsOut.includes("no profile"), "ls marks alias without profile", lsOut);
+
+		// setup: writes a profile under PI_REMOTE_EXEC_HOME.
+		notifications.length = 0;
+		await runCommand("setup pilotest C:/pire-work");
+		expect(lastMsg().includes("saved profile for pilotest"), "setup reports save", lastMsg());
+		expect(existsSync(join(homeDir, "config.json")), "setup wrote config.json under PI_REMOTE_EXEC_HOME");
+
+		// ls again: pilotest now ✓ with its remoteCwd.
+		notifications.length = 0;
+		await runCommand("ls");
+		const lsOut2 = lastMsg();
+		expect(lsOut2.includes("✓ pilotest") && lsOut2.includes("cwd=C:/pire-work"), "ls shows profile with remoteCwd", lsOut2);
+		expect(lsOut2.includes("· another-box"), "other alias still unprofiled", lsOut2);
+
+		// Bare alias: `/remote-exec <host>` behaves like `on <host>` (host is a valid ssh target).
+		notifications.length = 0;
+		await runCommand(host);
+		const bareMsg = notifications.find((n) => n.msg.includes("bash/read/write/edit/ls/find/grep →"))?.msg ?? "";
+		expect(bareMsg.includes(`→ ${host}`), "bare alias activates (report names host)", JSON.stringify(notifications).slice(0, 300));
+		await runCommand("off");
+		expect(lastMsg().includes("OFF — tools are local again"), "off after bare alias", lastMsg());
+	} finally {
+		if (savedSshCfg === undefined) delete process.env.PI_REMOTE_EXEC_SSH_CONFIG;
+		else process.env.PI_REMOTE_EXEC_SSH_CONFIG = savedSshCfg;
+		if (savedHome === undefined) delete process.env.PI_REMOTE_EXEC_HOME;
+		else process.env.PI_REMOTE_EXEC_HOME = savedHome;
+		rmSync(sshFixture, { force: true });
+		rmSync(dirname(sshFixture), { recursive: true, force: true });
+		rmSync(homeDir, { recursive: true, force: true });
+	}
 }
 
 console.log(`\nALL EXTENSION SMOKE TESTS PASSED (${passed} checks)`);

@@ -57,31 +57,47 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 | `PI_REMOTE_EXEC_POWERSHELL` | 可选。远端 PowerShell 可执行名/路径（默认 `powershell`） | `powershell.exe` |
 | `PI_REMOTE_EXEC_PI_ENV` | 可选。是否转发 pi 的会话契约变量（默认开）；`0`/`false`/`off` 关闭 | `0` |
 | `PI_REMOTE_EXEC_ENV` | 可选。额外显式传给远端命令的环境变量：`KEY=value` 直接设，裸 `KEY` 表示从 pi 进程环境转发（不存在则不设），逗号分隔 | `NODE_ENV=development,HTTP_PROXY,GIT_AUTHOR_NAME` |
+| `PI_REMOTE_EXEC_SSH_CONFIG` | 可选。`/remote-exec ls` 读取的 ssh config 路径（默认 `~/.ssh/config`；仅影响别名列表，不影响 ssh 实际解析） | `~/.ssh/config` |
 
 默认（未设 `PI_REMOTE_EXEC_HOST`、未传 `--remote-exec`、未执行 `/remote-exec on`）扩展不注册任何工具，保持内置本地行为——**默认惰性、手动开启**。
 
-### Per-host 配置：`~/.pi/pi-remote-exec/config.json`（扩展专属目录）
+### 目标管理器：命名目标 + 档案（tmux 式）
 
-上面的 env 都是**全局**的——给一台机器设 `PI_REMOTE_EXEC_SHELL` 会污染所有其他会话。要按机器区分（比如一台 Windows 上并存多个 bash，指定用哪个），用扩展**自己的**配置文件：
+**核心：目标 = 命名实体，不是临时敲的 host 串。** 你的 ssh config（`~/.ssh/config` 的 `Host` 别名）是**传输层地址本**（win11 怎么到达：IP/端口/密钥/代理）；扩展的**档案**（`~/.pi/pi-remote-exec/config.json`）是 **pi 行为层**（pi 在该目标上怎么干活：工作目录/shell/后端/路径映射）。一个别名串两层，**日常只需一个词**：
 
-**位置：`~/.pi/pi-remote-exec/config.json`**（`PI_REMOTE_EXEC_HOME` 可覆盖目录）。这是本扩展专属的目录（`~/.pi/` 命名空间下、pi 原生 `agent/` 配置目录的兄弟目录）——**不往 `~/.pi/agent/` 里撒任何文件**。背景：pi 官方没有「扩展数据/配置目录」的约定（文档只定义扩展**代码**放 `~/.pi/agent/extensions/<name>/`、会话状态用 `pi.appendEntry()`，ExtensionAPI 也没有 data-dir helper），所以本扩展自己起目录自管文件：
+```bash
+pi --remote-exec win11        # 一个词。无 env、无 pathMap、无转义（全局装了扩展时连 -e 都不用）
+pi --remote-exec win11 -c     # 续 win11 的会话
+# 会话内：
+/remote-exec ls               # 列出 ssh 别名 + 哪些有档案（✓/·）
+/remote-exec setup win11 C:/Users/a1/pire-work   # 一次性设好工作目录，落盘
+/remote-exec win11            # 裸别名 = on win11（开启）
+/remote-exec off              # 回本地
+```
+
+**档案文件**：`~/.pi/pi-remote-exec/config.json`（`PI_REMOTE_EXEC_HOME` 可覆盖目录）。这是扩展专属目录（`~/.pi/` 下、pi 原生 `agent/` 的兄弟目录）——**不往 `~/.pi/agent/` 撒任何文件**（pi 官方无「扩展数据目录」约定，故自建）。背景详见 git 历史；简言之：env 是全局的（给一台设会污染其他），档案是按目标的：
 
 ```json
 {
   "hosts": {
-    "win11":  { "shell": "C:\\cygwin64\\bin\\bash.exe" },
-    "debian": { "shell": "auto", "backend": "auto" },
-    "a1@192.168.31.12": { "powershell": "pwsh" }
+    "win11":  { "remoteCwd": "C:/Users/a1/pire-work", "shell": "auto" },
+    "debian": { "pathMap": { "/data": "/mnt/data" }, "backend": "auto" },
+    "pve":    { "sshArgs": "-p 2222", "shell": "login" }
   }
 }
 ```
 
-- `hosts` 的键 = 你原样输入的 host 串（`/remote-exec on` / `--remote-exec` / `PI_REMOTE_EXEC_HOST` 里写什么就是什么；不做 ssh config 别名解析）。
-- 字段：`shell`（`login` = 强制登录 shell；`auto` = 自动探测；其他 = 显式 shell 路径/名）、`backend`（`auto|posix|powershell`）、`powershell`（数据面 PowerShell 可执行名/路径）。
-- **优先级：per-host 文件 > 全局 env > 自动探测**（文件按字段覆盖；文件没写的字段沿用 env 值）。
-- `shell: "auto"`（默认）时的选择顺序：POSIX → 登录 shell 里 `command -v bash`；Windows → Git 标准安装路径（ProgramFiles / ProgramFiles(x86) / LOCALAPPDATA 下的 `Git\bin\bash.exe`）→ PATH 里的 `bash`（**排除 WSL 启动器** `System32\bash.exe`，它会遮蔽真 Git Bash 且无发行版时报错）。
-- 文件坏了只警告不中断会话；`/remote-exec status` 与激活报告会显示 shell 来源：`(host-config)` / `(env)` / 无后缀 = 自动探测。
-- 真机验证（win11）：配置指向不存在路径 → 命令打到配置的路径（证明覆盖生效、没走自动探测）；配置显式 Git Bash → 正常工作。
+- **键** = 你原样输入的别名/host 串（`/remote-exec` 、`--remote-exec`、`PI_REMOTE_EXEC_HOST` 里写什么就是什么）。
+- **字段**：
+  - `remoteCwd`：B 上的工作目录——激活时把会话 cwd 映射到它（**替代那一坨 `PI_REMOTE_EXEC_PATH_MAP` env**；最常用）。
+  - `pathMap`：`{ "A前缀": "B前缀" }` 多项目映射（与 env 的 pathMap 合并，同前缀档案胜）。
+  - `shell`（`login`/`auto`/路径）、`backend`（`auto|posix|powershell`）、`powershell`（数据面 PS 可执行名）、`sshArgs`（同 env 语法）。
+- **优先级：档案 > 全局 env > 自动探测**（按字段覆盖；`pathMap` 是合并）。
+- `shell: "auto"` 选择顺序：POSIX → 登录 shell `command -v bash`；Windows → Git 标准安装路径 → PATH 里的 `bash`（**排除 WSL 启动器** `System32\bash.exe`）。
+- **首次使用**：`/remote-exec <别名>` 无档案也能开（默认值）；若会话 cwd 在 B 上不存在，bash 会报错并提示 `/remote-exec setup <host> <remote-path>`——设一次就落盘，下次一个词。
+- `/remote-exec ls` 读 `~/.ssh/config`（`PI_REMOTE_EXEC_SSH_CONFIG` 可覆盖）列别名；激活时 `pi.appendEntry` 给会话打目标标签（会话可追溯，不发模型）。
+- 文件坏了只警告不中断；`status`/激活报告显示 shell 来源 `(host-config)`/`(env)`/无后缀=自动。
+- 真机验证（win11）：档案指向不存在路径 → 命令打到该路径（覆盖生效）；显式 Git Bash → 正常；裸别名/`ls`/`setup` 均在 smoke-extension 覆盖。
 
 ### 无痕提示词（把 pi 原版提示词的机器输入换成 B 的）
 
@@ -278,6 +294,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **MCP 远端化**：SSH 取 B 的 mcp.json（用户级+项目级按 pi 规则合并）→ 官方 `pi.registerMcpServer()`；stdio 经 ssh 包装进程落 B，loopback http 自动 `ssh -L` 隧道，A 同名优先跳过；`smoke:mcp` 37 项 + e2e 场景 7（真实 pi 调用落 B）POSIX/PowerShell/musl 容器全绿
 - [x] **真机 Windows 验收（数据面）**：Windows 11 24H2 真机（192.168.31.12，cmd.exe 默认 shell + GBK 代码页 + PS 5.1/pwsh 7.6.7，无 bash/rg/fd）——能力探测自动选 PowerShell 后端；write/read 字节精确（含中文+emoji）、edit、ls、find、pathMap、ENOENT 全过；修复两个真机独有 bug（readdir CRLF 污染、DirectoryNotFoundException 误报 EACCES）；新增命令面护栏（无 POSIX shell 时抛指引错误而非 cmd 乱码）；回归：smoke:file 56 项双后端 + 54 项 musl + e2e 47 项全绿
 - [x] **真机 Windows 命令面（Git Bash，零配置）**：探测自动发现 Git Bash（标准安装路径 + PATH，排除 WSL 启动器）→ 命令经 PowerShell `-EncodedCommand` 包装落 Git Bash（cmd 登录 shell 不碰语法）；退出码显式传播 + CLIXML 噪声抑制；真机实测 bash 5.3 语义（多行循环/引号/中文/stderr/exit code/cwd 错误/零配置）全过；顺带修复 Windows 上 rg 探测恒 false 的 bug（PS 双引号 `\n` 是字面反斜杠 n，改 `[char]10`）；localhost 可复现同路径（PS 后端 + remoteShell=bash，smoke 加 2 项断言）
+- [x] **目标管理器（tmux 式，命名目标+档案+裸别名）**：ssh config 别名 = 传输层地址本，`~/.pi/pi-remote-exec/config.json` = pi 行为层档案（remoteCwd/pathMap/shell/backend/powershell/sshArgs）；`/remote-exec ls`（列别名+档案状态）、`setup <别名> [remoteCwd]`（落盘）、裸别名 `/remote-exec win11` = on；`pi.appendEntry` 打会话目标标签；优先级 档案>env>自动。日常从一坨 env 缩成一个词 `pi --remote-exec win11`；smoke:ssh-config 12 + config 47 + ext 96 覆盖
 - [x] **中止/超时修复（真机 Win11 用户报告「Esc 中止不了」）**：强制终止改在 `exit` 收敛 + `ssh -O exit` 拆 mux master；实测 abort 30.7s→2.0s；smoke 加 <2.5s 计时断言；顺带清掉了用户会话遗留的 win11 孤儿进程（find / 跑了 35+ 分钟）
 - [x] **Per-host 配置文件（扩展专属目录）**：`~/.pi/pi-remote-exec/config.json`（`hosts.<host>.{shell,backend,powershell}`，`PI_REMOTE_EXEC_HOME` 可覆盖）——按机器覆盖（如 Windows 多 bash 并存时指定用哪个），优先级 文件>env>自动；不往 `~/.pi/agent/` 撒文件（pi 官方无扩展数据目录约定，自建专属目录）；`/remote-exec status` 与激活报告显示 shell 来源 `(host-config)/(env)/auto` + 配置路径；smoke-config 新增 12 项单测 + win11 真机双向证明（配置→不存在路径命中该路径、配置→Git Bash 正常）
 - [ ] **M3** 持久 helper 协议（可选长线）；WSL 发行版场景待验收（当前 B 机 WSL 无发行版）

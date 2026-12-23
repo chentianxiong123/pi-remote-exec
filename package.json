@@ -21,6 +21,7 @@
     "typecheck": "tsc --noEmit",
     "smoke": "node test/smoke-remote-ops.ts",
     "smoke:config": "node test/smoke-config.ts",
+    "smoke:ssh-config": "node test/smoke-ssh-config.ts",
     "smoke:profile": "node test/smoke-profile.ts",
     "smoke:mcp": "node test/smoke-mcp.ts",
     "smoke:file": "node test/smoke-file-ops.ts",
