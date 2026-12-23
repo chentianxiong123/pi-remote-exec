@@ -123,7 +123,7 @@ export default function (pi: ExtensionAPI) {
 	const notifyReport = async (config: RemoteExecConfig, ctx: { ui: { notify: (m: string, l: string) => void } }) => {
 		const caps = await probeCapabilities(config);
 		const backend = config.backend && config.backend !== "auto" ? config.backend : caps.backend;
-		const shell = caps.hasBash ? "bash" : caps.loginShell || "login";
+		const shell = caps.hasBash ? "bash" : caps.gitBashPath ? "gitbash" : caps.loginShell || "login";
 		const rg = caps.hasRg ? "rg" : "no-rg";
 		ctx.ui.notify(
 			`pi-remote-exec: bash/read/write/edit/ls/find/grep → ${config.host} [os=${caps.os} shell=${shell} backend=${backend} ${rg}]`,

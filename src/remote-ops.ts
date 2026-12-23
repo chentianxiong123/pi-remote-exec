@@ -291,6 +291,12 @@ export interface RemoteCapabilities {
 	hasPowerShell: boolean;
 	/** File-operations backend chosen for this remote. */
 	backend: "posix" | "powershell";
+	/**
+	 * Windows only: path to an auto-detected Git Bash (standard install locations, or `bash` on PATH
+	 * excluding the WSL launcher). Enables the command plane with zero configuration; an explicit
+	 * `remoteShell` always wins. Undefined on POSIX remotes and on Windows hosts without Git Bash.
+	 */
+	gitBashPath?: string;
 }
 
 /** PowerShell single-quoted string literal ('' escapes a quote; everything else is literal). */
@@ -314,17 +320,33 @@ export function runPowerShell(
 	return runRemote(config, command, options);
 }
 
-/** PowerShell marker probe: answers whether the remote runs PowerShell and has rg. */
-async function probePowerShell(config: RemoteExecConfig): Promise<{ hasRg: boolean } | null> {
+/** PowerShell marker probe: answers whether the remote runs PowerShell, has rg, and has Git Bash. */
+async function probePowerShell(config: RemoteExecConfig): Promise<{ hasRg: boolean; gitBashPath?: string } | null> {
 	try {
 		const script = [
 			`[Console]::Out.Write('PIREMOTE_PS_OK')`,
-			`if (Get-Command rg -ErrorAction SilentlyContinue) { [Console]::Out.Write("\\nrg=yes") } else { [Console]::Out.Write("\\nrg=no") }`,
+			// NOTE: PowerShell double-quoted "\n" is a literal backslash-n (PS escapes with backtick), so
+			// emit real newlines via [char]10 — the JS-side regexes below expect actual line breaks.
+			`if (Get-Command rg -ErrorAction SilentlyContinue) { [Console]::Out.Write([char]10 + 'rg=yes') } else { [Console]::Out.Write([char]10 + 'rg=no') }`,
+			// Git Bash auto-detection for the Windows command plane (real Win11 acceptance finding:
+			// Git Bash is commonly installed but NOT on PATH). Check the standard install locations
+			// first — deterministic and unambiguous — then `bash` on PATH, excluding the WSL launcher
+			// (System32\bash.exe shadows real Git Bash in PATH and errors out without a distro).
+			`$gb = ''`,
+			`foreach ($p in @("$env:ProgramFiles\\Git\\bin\\bash.exe", "\${env:ProgramFiles(x86)}\\Git\\bin\\bash.exe", "$env:LOCALAPPDATA\\Programs\\Git\\bin\\bash.exe")) {`,
+			`  if (Test-Path -LiteralPath $p) { $gb = $p; break }`,
+			`}`,
+			`if (-not $gb) {`,
+			`  $gbc = Get-Command bash -ErrorAction SilentlyContinue`,
+			`  if ($gbc -and $gbc.Source -notlike '*System32\\bash.exe') { $gb = $gbc.Source }`,
+			`}`,
+			`[Console]::Out.Write([char]10 + 'gitbash=' + $gb)`,
 		].join("\n");
 		const marker = await runPowerShell(config, script, { timeout: 15 });
 		const out = marker.stdout.toString("utf8");
 		if (!out.includes("PIREMOTE_PS_OK")) return null;
-		return { hasRg: /(?:^|\n)rg=yes\s*$/m.test(out) };
+		const gitBash = /^gitbash=(.*)$/m.exec(out)?.[1]?.trim() ?? "";
+		return { hasRg: /(?:^|\n)rg=yes\s*$/m.test(out), gitBashPath: gitBash || undefined };
 	} catch {
 		return null;
 	}
@@ -358,7 +380,7 @@ export function probeCapabilities(config: RemoteExecConfig): Promise<RemoteCapab
 				// POSIX probe produced nothing usable — likely native Windows (cmd/PowerShell).
 				const marker = await probePowerShell(config);
 				if (marker) {
-					return { os: "Windows", loginShell, hasBash, hasRg: marker.hasRg, hasPowerShell: true, backend: "powershell" };
+					return { os: "Windows", loginShell, hasBash, hasRg: marker.hasRg, hasPowerShell: true, backend: "powershell", gitBashPath: marker.gitBashPath };
 				}
 			}
 			return { os, loginShell, hasBash, hasRg, hasPowerShell: false, backend: "posix" };
@@ -366,7 +388,7 @@ export function probeCapabilities(config: RemoteExecConfig): Promise<RemoteCapab
 			// The POSIX probe itself failed to run (e.g. Windows cmd shell rejects it).
 			const marker = await probePowerShell(config);
 			if (marker) {
-				return { os: "Windows", loginShell: "", hasBash: false, hasRg: marker.hasRg, hasPowerShell: true, backend: "powershell" };
+				return { os: "Windows", loginShell: "", hasBash: false, hasRg: marker.hasRg, hasPowerShell: true, backend: "powershell", gitBashPath: marker.gitBashPath };
 			}
 			return { os: "unknown", loginShell: "", hasBash: false, hasRg: false, hasPowerShell: false, backend: "posix" };
 		}
@@ -383,7 +405,9 @@ export async function resolveRemoteShell(config: RemoteExecConfig): Promise<stri
 	if (config.remoteShell) return config.remoteShell;
 	if (config.autoShell === false) return undefined;
 	const caps = await probeCapabilities(config);
-	return caps.hasBash ? "bash" : undefined;
+	if (caps.hasBash) return "bash";
+	// Windows: auto-select Git Bash when present (zero-config command plane; real-machine verified).
+	return caps.gitBashPath;
 }
 
 /** Resolve the file-operations backend for this config (explicit override or probed). */

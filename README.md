@@ -52,7 +52,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 | `PI_REMOTE_EXEC_HOST` | **必填**。SSH 目标：`user@host` 或 ssh config 别名 | `dev@192.168.1.50` |
 | `PI_REMOTE_EXEC_SSH_ARGS` | 可选。追加的 ssh 参数（支持单/双引号与反斜杠转义，可含空格） | `-i "/my keys/id" -o "ProxyCommand=ssh -W %h:%p jump"` |
 | `PI_REMOTE_EXEC_PATH_MAP` | 可选。A/B 机路径前缀映射（用于 cwd **和文件路径**；支持 `/` 与 `\` 混用并自动规范化，如 `C:\work=/work`） | `/home/a=/home/dev,/data=/mnt/data` |
-| `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明）。Windows B 上指向 Git Bash 等 POSIX shell 即启用命令面（见下） | `bash` |
+| `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明）。Windows B 装了 Git Bash 会**自动探测、无需设置**；显式设置则覆盖自动探测 | `bash` |
 | `PI_REMOTE_EXEC_BACKEND` | 可选。文件操作后端：`auto`（默认，探测）\|`posix`\|`powershell` | `powershell` |
 | `PI_REMOTE_EXEC_POWERSHELL` | 可选。远端 PowerShell 可执行名/路径（默认 `powershell`） | `powershell.exe` |
 | `PI_REMOTE_EXEC_PI_ENV` | 可选。是否转发 pi 的会话契约变量（默认开）；`0`/`false`/`off` 关闭 | `0` |
@@ -177,6 +177,44 @@ PI_REMOTE_EXEC_HOST=user@host pi -e /path/to/pi-remote-exec/src/index.ts
 其余设置（`PI_REMOTE_EXEC_PATH_MAP` / `_SHELL` / `_BACKEND` / `_POWERSHELL`）仍从环境读取。
 `off` 会用 pi 自家工厂重新注册不带远端 operations 的同名定义，工具行为与内置完全一致，并 `ssh -O exit` 关闭连接复用。
 
+### 日常怎么分发 / 怎么用（操作指南）
+
+**核心原则：默认全本地，按会话显式开启。** 扩展装好后什么都不做；哪个会话要落到哪台 B，由你在那个会话里说了算——
+没有全局开关、没有自动猜测、不会误连。
+
+```bash
+# 今天的日常：
+pi                          # 普通本地会话（扩展惰性，零影响）
+pi --remote-exec win11      # 这个会话的 7 个工具 + prompt 输入 + MCP 全部落 win11
+pi --remote-exec debian     # 另一个会话落 debian——两个会话互不干扰，可同时开
+
+# 会话中途切换：
+/remote-exec on win11       # 接管
+/remote-exec status         # 我在跟哪台机器说话？[os/shell/backend/rg]
+/remote-exec off            # 回本地
+
+# 脚本/CI：
+PI_REMOTE_EXEC_HOST=win11 pi --print "..."
+```
+
+**路由表就是你现有的 ssh config**：`win11`/`debian`/`pve` 这些别名直接当 host 用——HostName/端口/用户/密钥全部复用
+`~/.ssh/config`，不需要第二套配置。需要额外 ssh 参数时 `/remote-exec on <host> -p 2222 ...` 直接追加。
+
+**谁看得见、谁看不见**：
+- **用户看得见**：激活时的能力报告通知（`→ win11 [os=Windows shell=gitbash backend=powershell no-rg]`）+ `/remote-exec status`。
+- **agent 看不见**（零感知）：工具 schema/prompt/渲染器与 pi 本地逐字节一致，模型不知道自己跑在远端，也不需要知道。
+
+**每台 B 自动适配，无需逐台配置**：
+| B 机类型 | 数据面 | 命令面 |
+|---|---|---|
+| Linux/macOS（有 bash） | POSIX 原语 | 自动 `bash -c` |
+| Alpine/musl（无 bash） | POSIX 原语（busybox） | 自动回落登录 shell（ash）；装 bash 后自动升级 |
+| **Windows（装了 Git Bash）** | PowerShell 后端（自动） | **自动探测 Git Bash**（标准安装路径 + PATH，排除 WSL 启动器），零配置 |
+| Windows（无任何 POSIX shell） | PowerShell 后端（自动） | 抛清晰指引错误（装 Git Bash/WSL 或设 `PI_REMOTE_EXEC_SHELL`） |
+
+全局 env（`PI_REMOTE_EXEC_SHELL` 等）只在需要覆盖自动探测时才设——多目标环境（win11+debian 混用）下**不要**设全局 shell，
+让每台 B 自己探测。
+
 ### `grep` 远端化（execute 覆盖，按 pi 文档指引）
 
 pi 的 grep 工具**搜索进程本身没有 Operations seam**（`GrepOperations` 只有 `isDirectory`），pi 源码注释明确写着 *"to search a remote system, override the tool's execute()"*。本扩展照此办理：
@@ -213,7 +251,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **无痕提示词回灌**：激活时 SSH 采集 B 的 cwd/AGENTS.md/skills（按 pi 原版规则）→ `before_agent_start` 覆盖原版 `systemPromptOptions.cwd/contextFiles/skills`，不造新 section；profile 测试 14 项双后端 + e2e 场景 6（真实 pi prompt 断言）全绿
 - [x] **MCP 远端化**：SSH 取 B 的 mcp.json（用户级+项目级按 pi 规则合并）→ 官方 `pi.registerMcpServer()`；stdio 经 ssh 包装进程落 B，loopback http 自动 `ssh -L` 隧道，A 同名优先跳过；`smoke:mcp` 37 项 + e2e 场景 7（真实 pi 调用落 B）POSIX/PowerShell/musl 容器全绿
 - [x] **真机 Windows 验收（数据面）**：Windows 11 24H2 真机（192.168.31.12，cmd.exe 默认 shell + GBK 代码页 + PS 5.1/pwsh 7.6.7，无 bash/rg/fd）——能力探测自动选 PowerShell 后端；write/read 字节精确（含中文+emoji）、edit、ls、find、pathMap、ENOENT 全过；修复两个真机独有 bug（readdir CRLF 污染、DirectoryNotFoundException 误报 EACCES）；新增命令面护栏（无 POSIX shell 时抛指引错误而非 cmd 乱码）；回归：smoke:file 56 项双后端 + 54 项 musl + e2e 47 项全绿
-- [x] **真机 Windows 命令面（Git Bash）**：`PI_REMOTE_EXEC_SHELL` 指向 Git Bash → 命令经 PowerShell `-EncodedCommand` 包装落 Git Bash（cmd 登录 shell 不碰语法）；退出码显式传播 + CLIXML 噪声抑制；真机实测 bash 5.3 语义（多行循环/引号/中文/stderr/exit code/cwd 错误）全过；localhost 可复现同路径（PS 后端 + remoteShell=bash，smoke 加 2 项断言）
+- [x] **真机 Windows 命令面（Git Bash，零配置）**：探测自动发现 Git Bash（标准安装路径 + PATH，排除 WSL 启动器）→ 命令经 PowerShell `-EncodedCommand` 包装落 Git Bash（cmd 登录 shell 不碰语法）；退出码显式传播 + CLIXML 噪声抑制；真机实测 bash 5.3 语义（多行循环/引号/中文/stderr/exit code/cwd 错误/零配置）全过；顺带修复 Windows 上 rg 探测恒 false 的 bug（PS 双引号 `\n` 是字面反斜杠 n，改 `[char]10`）；localhost 可复现同路径（PS 后端 + remoteShell=bash，smoke 加 2 项断言）
 - [ ] **M3** 持久 helper 协议（可选长线）；WSL 发行版场景待验收（当前 B 机 WSL 无发行版）
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
 - [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）
