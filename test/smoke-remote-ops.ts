@@ -145,6 +145,33 @@ async function main() {
 		process.stdout.write("(closeControlMaster removed the socket)\n");
 	}
 
+	// Windows command-plane wrapper regression (real-machine Win11 finding): on a PowerShell backend an
+	// explicit remoteShell routes the command through `powershell/pwsh -EncodedCommand` (base64 UTF-16LE),
+	// so the login shell never parses POSIX syntax and exit codes propagate explicitly. Reproducible on
+	// localhost: force the PS backend via pwsh + remoteShell=bash — the same code path the real Windows
+	// acceptance used for Git Bash ("C:\Program Files\Git\bin\bash.exe" via EncodedCommand).
+	if (process.env.PIREMOTE_TEST_BACKEND === "powershell" && process.env.PIREMOTE_TEST_PWSH) {
+		console.log("\n=== PS-wrapped command plane (remoteShell via -EncodedCommand) ===");
+		const wrapped = createRemoteBashOperations({
+			host,
+			sshArgs,
+			backend: "powershell",
+			powershellPath: process.env.PIREMOTE_TEST_PWSH,
+			remoteShell: "bash",
+			controlMaster: false,
+		} as any);
+		let wrappedOut = "";
+		const wrappedRes = await wrapped.exec("echo WRAPPED_OK && exit 7", undefined, {
+			onData: (d: string) => (wrappedOut += d),
+		});
+		expect(wrappedRes.exitCode === 7, "PS-wrapped shell propagates exit code", `${wrappedRes.exitCode} ${wrappedOut}`);
+		expect(
+			wrappedOut.includes("WRAPPED_OK") && !wrappedOut.includes("CLIXML"),
+			"PS-wrapped shell output is clean (no CLIXML progress noise)",
+			JSON.stringify(wrappedOut),
+		);
+	}
+
 	process.stdout.write("\nALL SMOKE TESTS PASSED\n");
 }
 

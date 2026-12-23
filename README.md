@@ -52,7 +52,7 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 | `PI_REMOTE_EXEC_HOST` | **必填**。SSH 目标：`user@host` 或 ssh config 别名 | `dev@192.168.1.50` |
 | `PI_REMOTE_EXEC_SSH_ARGS` | 可选。追加的 ssh 参数（支持单/双引号与反斜杠转义，可含空格） | `-i "/my keys/id" -o "ProxyCommand=ssh -W %h:%p jump"` |
 | `PI_REMOTE_EXEC_PATH_MAP` | 可选。A/B 机路径前缀映射（用于 cwd **和文件路径**；支持 `/` 与 `\` 混用并自动规范化，如 `C:\work=/work`） | `/home/a=/home/dev,/data=/mnt/data` |
-| `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明） | `bash` |
+| `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明）。Windows B 上指向 Git Bash 等 POSIX shell 即启用命令面（见下） | `bash` |
 | `PI_REMOTE_EXEC_BACKEND` | 可选。文件操作后端：`auto`（默认，探测）\|`posix`\|`powershell` | `powershell` |
 | `PI_REMOTE_EXEC_POWERSHELL` | 可选。远端 PowerShell 可执行名/路径（默认 `powershell`） | `powershell.exe` |
 | `PI_REMOTE_EXEC_PI_ENV` | 可选。是否转发 pi 的会话契约变量（默认开）；`0`/`false`/`off` 关闭 | `0` |
@@ -196,7 +196,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 ## 已知边界（pi 自身 seam 的限制）
 
 - **`find` 已远端化**（走 `FindOperations.glob` seam）：不依赖远端 fd。与本地 fd 的行为差异：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore `**/node_modules/**`、`**/.git/**`），结果顺序为远端遍历顺序（工具输出不再排序）。
-- **Windows 原生远端**：数据面已**真机验收**（Windows 11 24H2 / build 26100，OpenSSH for Windows，默认 shell cmd.exe，GBK 代码页，PowerShell 5.1 + pwsh 7.6.7）：能力探测自动选 PowerShell 后端；write/read 字节精确（中文+emoji，base64 传输免疫代码页）、edit、ls、find、pathMap（Linux 路径→盘符）、ENOENT/EISDIR 错误保真全部通过。验收中修复两个真机独有 bug（PowerShell `WriteLine` 的 CRLF 污染 readdir 条目名；.NET `DirectoryNotFoundException` 误报 EACCES 而非 ENOENT）。**命令面 `bash`**：B 无 POSIX shell 时扩展抛清晰指引错误（不再让 cmd.exe 吐乱码）；要用需 B 装 WSL/Git Bash 或 `PI_REMOTE_EXEC_SHELL` 指向 POSIX shell，或按平台配对（Windows 脑→pi 的 `powershell` 工具）。
+- **Windows 原生远端**：数据面已**真机验收**（Windows 11 24H2 / build 26100，OpenSSH for Windows，默认 shell cmd.exe，GBK 代码页，PowerShell 5.1 + pwsh 7.6.7）：能力探测自动选 PowerShell 后端；write/read 字节精确（中文+emoji，base64 传输免疫代码页）、edit、ls、find、pathMap（Linux 路径→盘符）、ENOENT/EISDIR 错误保真全部通过。验收中修复两个真机独有 bug（PowerShell `WriteLine` 的 CRLF 污染 readdir 条目名；.NET `DirectoryNotFoundException` 误报 EACCES 而非 ENOENT）。**命令面 `bash`（Git Bash 已真机验收）**：设 `PI_REMOTE_EXEC_SHELL` 指向 POSIX shell（如 `C:\Program Files\Git\bin\bash.exe`）即启用——命令经 PowerShell `-EncodedCommand`（base64 UTF-16LE）包装，cmd.exe 登录 shell 完全不碰我们的语法，PS 单引号把命令原样递给 bash；退出码显式传播（`exit $LASTEXITCODE`，PS 原生命令退出码默认不传播）；`$ProgressPreference=SilentlyContinue` 压掉 5.1 的 CLIXML 进度噪声。实测：bash 5.3（MINGW64）语义全过（多行 for 循环/单引号/中文+emoji/stderr 流/exit 42/cwd 不存在→126）。B 无任何 POSIX shell 时抛清晰指引错误（不让 cmd.exe 吐乱码）；或按平台配对（Windows 脑→pi 的 `powershell` 工具）。数据面 shell 可选：默认 `powershell`（5.1，零部署），`PI_REMOTE_EXEC_POWERSHELL=pwsh` 切 PowerShell 7（真机 7.6.7 验收过）。
 
 ## 里程碑
 
@@ -213,7 +213,8 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **无痕提示词回灌**：激活时 SSH 采集 B 的 cwd/AGENTS.md/skills（按 pi 原版规则）→ `before_agent_start` 覆盖原版 `systemPromptOptions.cwd/contextFiles/skills`，不造新 section；profile 测试 14 项双后端 + e2e 场景 6（真实 pi prompt 断言）全绿
 - [x] **MCP 远端化**：SSH 取 B 的 mcp.json（用户级+项目级按 pi 规则合并）→ 官方 `pi.registerMcpServer()`；stdio 经 ssh 包装进程落 B，loopback http 自动 `ssh -L` 隧道，A 同名优先跳过；`smoke:mcp` 37 项 + e2e 场景 7（真实 pi 调用落 B）POSIX/PowerShell/musl 容器全绿
 - [x] **真机 Windows 验收（数据面）**：Windows 11 24H2 真机（192.168.31.12，cmd.exe 默认 shell + GBK 代码页 + PS 5.1/pwsh 7.6.7，无 bash/rg/fd）——能力探测自动选 PowerShell 后端；write/read 字节精确（含中文+emoji）、edit、ls、find、pathMap、ENOENT 全过；修复两个真机独有 bug（readdir CRLF 污染、DirectoryNotFoundException 误报 EACCES）；新增命令面护栏（无 POSIX shell 时抛指引错误而非 cmd 乱码）；回归：smoke:file 56 项双后端 + 54 项 musl + e2e 47 项全绿
-- [ ] **M3** 持久 helper 协议（可选长线）；真机 Windows 命令面（B 装 WSL/Git Bash 的场景）待验收
+- [x] **真机 Windows 命令面（Git Bash）**：`PI_REMOTE_EXEC_SHELL` 指向 Git Bash → 命令经 PowerShell `-EncodedCommand` 包装落 Git Bash（cmd 登录 shell 不碰语法）；退出码显式传播 + CLIXML 噪声抑制；真机实测 bash 5.3 语义（多行循环/引号/中文/stderr/exit code/cwd 错误）全过；localhost 可复现同路径（PS 后端 + remoteShell=bash，smoke 加 2 项断言）
+- [ ] **M3** 持久 helper 协议（可选长线）；WSL 发行版场景待验收（当前 B 机 WSL 无发行版）
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
 - [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）
 - [ ] 真机 B 验收：物理第二台机器（当前用容器/本机 sshd 代 B）

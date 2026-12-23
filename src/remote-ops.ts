@@ -422,19 +422,49 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 				}
 			}
 			const remoteEnv = buildRemoteEnv(config, env);
-			const envExports = Object.entries(remoteEnv)
-				.map(([key, value]) => `export ${key}=${quote(value)}`)
-				.join("\n");
 			const mappedCwd = cwd ? mapPath(cwd, config.pathMap) : "";
-			// Fail loudly (and distinguishably) when the cwd does not exist on the remote,
-			// instead of silently running the command from the login directory.
-			const cdPart = mappedCwd
-				? `cd ${quote(mappedCwd)} 2>/dev/null || { echo "pi-remote-exec: remote cwd not found: ${mappedCwd}" >&2; exit 126; }`
-				: "";
-			// When a remote shell is configured/resolved, hand the command to it via `-c` (single-quoted
-			// so the login shell passes it through verbatim) instead of letting the login shell parse it.
-			const commandPart = remoteShell ? `${remoteShell} -c ${quote(command)}` : command;
-			const remoteScript = [envExports, cdPart, commandPart].filter(Boolean).join("\n");
+			let remoteScript: string;
+			if (remoteShell && (await resolveBackend(config)) === "powershell") {
+				// Windows command plane (real-machine acceptance finding): the ssh command string lands in
+				// the login shell — cmd.exe by default — which cannot parse POSIX quoting, `||`/`{ }` groups,
+				// or shell paths with spaces. Wrap everything in PowerShell -EncodedCommand (base64 UTF-16LE)
+				// so cmd.exe never sees our syntax; the chosen shell (e.g. Git Bash) receives the command
+				// verbatim through a PS single-quoted string.
+				// $ProgressPreference: Windows PowerShell 5.1 leaks CLIXML progress records onto stdout in
+				// -EncodedCommand sessions (real-machine finding); silence them so output stays byte-clean.
+				const psLines = [`$ErrorActionPreference = 'Stop'`, `$ProgressPreference = 'SilentlyContinue'`];
+				for (const [key, value] of Object.entries(remoteEnv)) {
+					psLines.push(`$env:${key} = ${psQuote(value)}`);
+				}
+				if (mappedCwd) {
+					// Fail loudly (and distinguishably) when the cwd does not exist on the remote,
+					// instead of silently running the command from the login directory.
+					psLines.push(
+						`if (-not (Test-Path -LiteralPath ${psQuote(mappedCwd)})) {`,
+						`  [Console]::Error.WriteLine('pi-remote-exec: remote cwd not found: ' + ${psQuote(mappedCwd)})`,
+						`  exit 126`,
+						`}`,
+						`Set-Location -LiteralPath ${psQuote(mappedCwd)}`,
+					);
+				}
+				// Native-command exit codes do not propagate implicitly through PowerShell — make it explicit.
+				psLines.push(`& ${psQuote(remoteShell)} -c ${psQuote(command)}`, `exit $LASTEXITCODE`);
+				const launcher = config.powershellPath ?? "powershell";
+				remoteScript = `${launcher} -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(psLines.join("\n"), "utf16le").toString("base64")}`;
+			} else {
+				const envExports = Object.entries(remoteEnv)
+					.map(([key, value]) => `export ${key}=${quote(value)}`)
+					.join("\n");
+				// Fail loudly (and distinguishably) when the cwd does not exist on the remote,
+				// instead of silently running the command from the login directory.
+				const cdPart = mappedCwd
+					? `cd ${quote(mappedCwd)} 2>/dev/null || { echo "pi-remote-exec: remote cwd not found: ${mappedCwd}" >&2; exit 126; }`
+					: "";
+				// When a remote shell is configured/resolved, hand the command to it via `-c` (single-quoted
+				// so the login shell passes it through verbatim) instead of letting the login shell parse it.
+				const commandPart = remoteShell ? `${remoteShell} -c ${quote(command)}` : command;
+				remoteScript = [envExports, cdPart, commandPart].filter(Boolean).join("\n");
+			}
 
 			const args = [...buildSshArgs(config), config.host, remoteScript];
 
