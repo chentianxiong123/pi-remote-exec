@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, saveHostConfigEntry, shellSplit } from "../src/config.ts";
+import { buildRemoteBashScript, missingCwdMessage } from "../src/remote-ops.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -215,6 +216,48 @@ console.log("\n=== parseProfilePatch (setup key=value) ===");
 	expect(typeof r.error === "string", "empty → error", JSON.stringify(r));
 	r = parseProfilePatch(["C:/a", "C:/b"]);
 	expect(typeof r.error === "string" && r.error.includes("key=value"), "bare tokens rejected", JSON.stringify(r));
+}
+
+console.log("\n=== command-plane script builders (pure) ===");
+{
+	const cmd = `echo "double quote test"; echo "sub=$(echo inner)"`;
+	const posix = buildRemoteBashScript({
+		command: cmd,
+		mappedCwd: "/work",
+		remoteEnv: { PI_MODEL: "m1" },
+		remoteShell: "bash",
+		backend: "posix",
+	});
+	expect(posix.includes("export PI_MODEL='m1'"), "posix: env exported", posix);
+	expect(posix.includes("cd '/work' 2>/dev/null ||"), "posix: cwd guard with mapped path", posix);
+	expect(posix.includes(`bash -c '${cmd}'`), "posix: command single-quoted for shell -c (double quotes preserved)", posix);
+
+	const posixLogin = buildRemoteBashScript({ command: "echo hi", mappedCwd: "", remoteEnv: {}, backend: "posix" });
+	expect(posixLogin === "echo hi", "posix without shell/cwd passes command to login shell", posixLogin);
+
+	const winCmd = `echo "double quote test"; echo "it's"; echo "sub=$(echo inner)"; echo after`;
+	const win = buildRemoteBashScript({
+		command: winCmd,
+		mappedCwd: "C:/Users/a1/pire-work",
+		remoteEnv: { PI_MODEL: "m1" },
+		remoteShell: "C:\\Program Files\\Git\\bin\\bash.exe",
+		backend: "powershell",
+		powershellPath: "pwsh",
+	});
+	const prefix = "pwsh -NoProfile -NonInteractive -EncodedCommand ";
+	expect(win.startsWith(prefix), "windows: pwsh launcher + EncodedCommand", win.slice(0, 60));
+	const script = Buffer.from(win.slice(prefix.length), "base64").toString("utf16le");
+	expect(script.startsWith("$ErrorActionPreference = 'Stop'"), "windows: error action stop", script.slice(0, 60));
+	expect(script.includes("$env:PI_MODEL = 'm1'"), "windows: env set via psQuote", script);
+	expect(script.includes("Test-Path -LiteralPath 'C:/Users/a1/pire-work'"), "windows: cwd guard", script);
+	// Command is written to a UTF-8 temp file and run as `bash <file>` — never passed to `-c` argv
+	// (PS 5.1 native-argument quoting would mangle embedded double quotes).
+	expect(script.includes(`echo "double quote test"; echo "it''s"; echo "sub=$(echo inner)"; echo after`), "windows: command embedded verbatim (PS single-quote escaping)", script);
+	expect(script.includes("[IO.File]::WriteAllText("), "windows: command written to temp file", script);
+	expect(!script.includes(" -c "), "windows: no `-c <command>` argv (immune to PS 5.1 quoting bug)", script);
+	expect(script.includes("& 'C:\\Program Files\\Git\\bin\\bash.exe' $__pireScript"), "windows: shell invoked with forward-slash temp script", script);
+	expect(script.includes("exit $__pireEc"), "windows: exit code propagated explicitly", script);
+	expect(missingCwdMessage("/x").includes("remote cwd not found: /x") && missingCwdMessage("/x").includes("setup"), "cwd missing hint shared by both backends");
 }
 
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);

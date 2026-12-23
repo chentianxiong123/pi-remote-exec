@@ -98,8 +98,39 @@ function registerLocalTools(pi: ExtensionAPI, cwd: string): void {
 	pi.registerTool({ ...createGrepToolDefinition(cwd), defaultActive: false });
 }
 
-function usageError(message: string): string {
-	return message;
+/** Render the `/remote-exec ls` overview: ssh aliases (how to reach) + per-host profiles. */
+function renderTargetList(
+	hosts: ReturnType<typeof parseSshConfig>,
+	store: ReturnType<typeof loadAllHostConfigs>,
+	sshCfgPath: string | undefined,
+): string {
+	const hostByAlias = new Map(hosts.map((h) => [h.alias, h]));
+	const aliases = hosts.map((h) => h.alias);
+	const all = [...aliases, ...Object.keys(store.hosts).filter((k) => !aliases.includes(k))];
+	const lines = [`pi-remote-exec targets — ssh (${sshCfgPath ?? defaultSshConfigPath()}) + profiles (${store.path}):`];
+	if (store.error) lines.push(`  ! profile file error: ${store.error}`);
+	if (all.length === 0) lines.push("  (no ssh Host aliases found and no profiles)");
+	for (const key of all) {
+		const h = hostByAlias.get(key);
+		const reach =
+			h && h.HostName
+				? `${h.User ? h.User + "@" : ""}${h.HostName}${h.Port && h.Port !== "22" ? ":" + h.Port : ""}`
+				: "-";
+		const p = store.hosts[key];
+		if (!p) {
+			lines.push(`  · ${key.padEnd(14)}  ${reach.padEnd(26)}  backend=auto  shell=auto  (no profile — defaults apply)`);
+		} else {
+			const backend = p.backend === "posix" || p.backend === "powershell" ? `${p.backend}(explicit)` : "auto";
+			const shell = p.shell && p.shell !== "auto" ? `${p.shell}(explicit)` : "auto";
+			const cwd = p.remoteCwd ? `cwd=${p.remoteCwd}` : p.pathMap ? `pathMap=${Object.keys(p.pathMap).length}` : "cwd=unset";
+			const extra = [p.powershell ? `pwsh=${p.powershell}` : null, p.sshArgs ? "sshArgs=set" : null]
+				.filter(Boolean)
+				.join("  ");
+			lines.push(`  ✓ ${key.padEnd(14)}  ${reach.padEnd(26)}  backend=${backend}  shell=${shell}  ${cwd}${extra ? "  " + extra : ""}`);
+		}
+	}
+	lines.push("  ✓ = profile exists · set fields: /remote-exec setup <alias> backend=powershell remoteCwd=… shell=… pathMap=A=B,…");
+	return lines.join("\n");
 }
 
 export default function (pi: ExtensionAPI) {
@@ -181,6 +212,13 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const activate = async (config: RemoteExecConfig, cwd: string, ctx: any) => {
+		// Switching targets while already active: release the previous target's MCP registrations /
+		// tunnels and ssh master before wiring the new one (otherwise stale servers stay registered).
+		if (activeConfig) {
+			disableRemoteMcp(pi, remoteMcp);
+			remoteMcp = null;
+			await closeControlMaster(activeConfig);
+		}
 		registerRemoteTools(pi, config, cwd);
 		activeConfig = config;
 		remoteProfile = null;
@@ -271,48 +309,22 @@ export default function (pi: ExtensionAPI) {
 			if (sub === "ls") {
 				const sshCfgPath = process.env.PI_REMOTE_EXEC_SSH_CONFIG?.trim() || undefined;
 				const hosts = parseSshConfig(sshCfgPath);
-				const hostByAlias = new Map(hosts.map((h) => [h.alias, h]));
 				const store = loadAllHostConfigs(process.env);
-				const aliases = hosts.map((h) => h.alias);
-				const all = [...aliases, ...Object.keys(store.hosts).filter((k) => !aliases.includes(k))];
-				const lines = [`pi-remote-exec targets — ssh (${sshCfgPath ?? defaultSshConfigPath()}) + profiles (${store.path}):`];
-				if (store.error) lines.push(`  ! profile file error: ${store.error}`);
-				if (all.length === 0) lines.push("  (no ssh Host aliases found and no profiles)");
-				for (const key of all) {
-					const h = hostByAlias.get(key);
-					const reach =
-						h && h.HostName
-							? `${h.User ? h.User + "@" : ""}${h.HostName}${h.Port && h.Port !== "22" ? ":" + h.Port : ""}`
-							: "-";
-					const p = store.hosts[key];
-					if (!p) {
-						lines.push(`  · ${key.padEnd(14)}  ${reach.padEnd(26)}  backend=auto  shell=auto  (no profile — defaults apply)`);
-					} else {
-						const backend = p.backend === "posix" || p.backend === "powershell" ? `${p.backend}(explicit)` : "auto";
-						const shell = p.shell && p.shell !== "auto" ? `${p.shell}(explicit)` : "auto";
-						const cwd = p.remoteCwd ? `cwd=${p.remoteCwd}` : p.pathMap ? `pathMap=${Object.keys(p.pathMap).length}` : "cwd=unset";
-						const extra = [p.powershell ? `pwsh=${p.powershell}` : null, p.sshArgs ? "sshArgs=set" : null]
-							.filter(Boolean)
-							.join("  ");
-						lines.push(`  ✓ ${key.padEnd(14)}  ${reach.padEnd(26)}  backend=${backend}  shell=${shell}  ${cwd}${extra ? "  " + extra : ""}`);
-					}
-				}
-				lines.push("  ✓ = profile exists · set fields: /remote-exec setup <alias> backend=powershell remoteCwd=… shell=… pathMap=A=B,…");
-				ctx.ui.notify(lines.join("\n"), "info");
+				ctx.ui.notify(renderTargetList(hosts, store, sshCfgPath), "info");
 				return;
 			}
 			if (sub === "setup") {
 				const alias = argHost;
 				if (!alias) {
 					ctx.ui.notify(
-						usageError("Usage: /remote-exec setup <alias> [key=value ...]  keys: backend|shell|remoteCwd|pathMap|sshArgs|powershell"),
+						"Usage: /remote-exec setup <alias> [key=value ...]  keys: backend|shell|remoteCwd|pathMap|sshArgs|powershell",
 						"error",
 					);
 					return;
 				}
 				const { patch, error } = parseProfilePatch(argSshArgs ?? []);
 				if (error || !patch) {
-					ctx.ui.notify(usageError(`/remote-exec setup <alias> [key=value ...] — ${error ?? "nothing to set"}`), "error");
+					ctx.ui.notify(`/remote-exec setup <alias> [key=value ...] — ${error ?? "nothing to set"}`, "error");
 					return;
 				}
 				const res = saveHostConfigEntry(alias, patch, process.env);
@@ -330,7 +342,7 @@ export default function (pi: ExtensionAPI) {
 			const host = argHost ?? process.env.PI_REMOTE_EXEC_HOST?.trim();
 			if (!host) {
 				ctx.ui.notify(
-					usageError("Usage: /remote-exec <alias> | on <user@host> [ssh args...]  (or set PI_REMOTE_EXEC_HOST; /remote-exec ls lists aliases)"),
+					"Usage: /remote-exec <alias> | on <user@host> [ssh args...]  (or set PI_REMOTE_EXEC_HOST; /remote-exec ls lists aliases)",
 					"error",
 				);
 				return;

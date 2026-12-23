@@ -22,12 +22,6 @@ export interface RemoteProfile {
 	skills: Skill[];
 }
 
-const SKILL_ROOTS = ["skills"];
-
-function base64Of(value: string): string {
-	return Buffer.from(value, "utf8").toString("base64");
-}
-
 function decodeBase64Utf8(value: string): string {
 	let text = Buffer.from(value, "base64").toString("utf8");
 	if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // stripBom, like pi's context/skill loaders
@@ -220,5 +214,3 @@ export async function fetchRemoteProfile(config: RemoteExecConfig, mappedCwd: st
 export function mapSessionCwd(config: RemoteExecConfig, cwd: string): string {
 	return mapPath(cwd, config.pathMap);
 }
-
-export { SKILL_ROOTS };

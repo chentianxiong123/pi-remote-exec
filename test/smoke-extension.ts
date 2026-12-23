@@ -199,6 +199,15 @@ const rr = await readDef().execute("r2", { path: "ext.txt" }, undefined, undefin
 expect(textOf(rr).includes("remote again"), "on: read returns remote content", textOf(rr));
 expect(!existsSync(join(cwd, "ext.txt")), "on: file is not on the local filesystem");
 
+console.log("=== re-activating a target while active (switch cleanup path) ===");
+notifications.length = 0;
+await runCommand(`on ${host}`);
+const swMsg = notifications.find((n) => n.msg.includes("bash/read/write/edit/ls/find/grep →"))?.msg ?? "";
+expect(swMsg.includes(`→ ${host}`), "re-activating while active reports the target", JSON.stringify(notifications));
+expect(!notifications.some((n) => n.level === "error"), "re-activating while active emits no error", JSON.stringify(notifications));
+const sw = await writeDef().execute("sw1", { path: "ext2.txt", content: "switch ok\n" }, undefined, undefined, fakeCtx);
+expect(JSON.stringify(sw).includes("Successfully wrote to ext2.txt"), "after re-activation write still lands remotely", JSON.stringify(sw));
+
 // ---------------------------------------------------------------------------------------------
 // 3. inert by default: no env host, no flag -> nothing registered, silent
 // ---------------------------------------------------------------------------------------------
