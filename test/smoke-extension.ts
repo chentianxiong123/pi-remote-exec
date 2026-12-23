@@ -37,6 +37,9 @@ const sshArgs = [
 process.env.PI_REMOTE_EXEC_HOST = host;
 process.env.PI_REMOTE_EXEC_SSH_ARGS = sshArgs;
 process.env.PI_REMOTE_EXEC_PATH_MAP = "/ext-work=/tmp/ext-work";
+// Isolate the per-host config file: point the extension's own dir at an empty temp dir so a real
+// ~/.pi/pi-remote-exec/config.json on the test machine can't influence results.
+process.env.PI_REMOTE_EXEC_HOME = mkdtempSync(join(tmpdir(), "pire-ext-home-"));
 if (process.env.PIREMOTE_TEST_BACKEND) process.env.PI_REMOTE_EXEC_BACKEND = process.env.PIREMOTE_TEST_BACKEND;
 if (process.env.PIREMOTE_TEST_PWSH) process.env.PI_REMOTE_EXEC_POWERSHELL = process.env.PIREMOTE_TEST_PWSH;
 

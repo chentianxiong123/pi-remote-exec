@@ -131,13 +131,14 @@ export function loadConfig(env: NodeJS.ProcessEnv): RemoteExecConfig | null {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Per-host config file: <agent-dir>/pi-remote-exec.json
+// Per-host config file: $PI_REMOTE_EXEC_HOME/config.json (default ~/.pi/pi-remote-exec/config.json)
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Per-host overrides from `<agent-dir>/pi-remote-exec.json` (agent dir = $PI_CODING_AGENT_DIR or
- * ~/.pi/agent). Host keys match EXACTLY the string passed to `/remote-exec on` / `--remote-exec` /
- * PI_REMOTE_EXEC_HOST (e.g. "win11" or "a1@192.168.31.12" — no ssh-config alias resolution).
+ * Per-host overrides from the extension's OWN config file: `$PI_REMOTE_EXEC_HOME/config.json`,
+ * default `~/.pi/pi-remote-exec/config.json`. Host keys match EXACTLY the string passed to
+ * `/remote-exec on` / `--remote-exec` / PI_REMOTE_EXEC_HOST (e.g. "win11" or "a1@192.168.31.12"
+ * — no ssh-config alias resolution).
  *
  * Why this exists: the env knobs are global — setting PI_REMOTE_EXEC_SHELL for one machine poisons
  * every other session. This file is the per-machine knob (e.g. which of several bashes a Windows
@@ -161,13 +162,22 @@ export interface HostConfigResult {
 	path: string;
 }
 
-/** Locate the per-host config file path (exported for tests/status). */
+/**
+ * Locate the per-host config file path (exported for tests/status).
+ *
+ * The extension keeps its files in a DEDICATED directory — `~/.pi/pi-remote-exec/`, a sibling of
+ * pi's `agent/` config dir — and never scatters files into `~/.pi/agent/`. Rationale: pi has no
+ * official extension-data-dir convention (its docs define extension CODE under
+ * `~/.pi/agent/extensions/<name>/` and session state via `pi.appendEntry()`, nothing else), so this
+ * extension owns a namespaced directory under `~/.pi/` instead. Override with PI_REMOTE_EXEC_HOME
+ * (tests, portable installs).
+ */
 export function hostConfigPath(env: NodeJS.ProcessEnv): string {
-	const agentDir = env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
-	return join(agentDir, "pi-remote-exec.json");
+	const home = env.PI_REMOTE_EXEC_HOME?.trim() || join(homedir(), ".pi", "pi-remote-exec");
+	return join(home, "config.json");
 }
 
-/** Read <agent-dir>/pi-remote-exec.json and pull out this host's entry. Never throws. */
+/** Read $PI_REMOTE_EXEC_HOME/config.json (default) and pull out this host's entry. Never throws. */
 export function loadHostConfig(host: string, env: NodeJS.ProcessEnv = process.env): HostConfigResult {
 	const path = hostConfigPath(env);
 	let raw: string;

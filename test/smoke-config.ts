@@ -85,14 +85,14 @@ expect(envDefault.piEnv === undefined && envDefault.envSet === undefined && envD
 const envOn = loadOptions({ PI_REMOTE_EXEC_PI_ENV: "yes" });
 expect(envOn.piEnv === undefined, "PI_REMOTE_EXEC_PI_ENV=yes leaves default on");
 
-console.log("\n=== per-host config file (<agent-dir>/pi-remote-exec.json) ===");
+console.log("\n=== per-host config file ($PI_REMOTE_EXEC_HOME/config.json) ===");
 {
-	const agentDir = mkdtempSync(join(tmpdir(), "pire-hostcfg-"));
-	const envWith = (dir: string) => ({ PI_CODING_AGENT_DIR: dir }) as NodeJS.ProcessEnv;
-	const file = join(agentDir, "pi-remote-exec.json");
+	const homeDir = mkdtempSync(join(tmpdir(), "pire-hostcfg-"));
+	const envWith = (dir: string) => ({ PI_REMOTE_EXEC_HOME: dir }) as NodeJS.ProcessEnv;
+	const file = join(homeDir, "config.json");
 
 	// Missing file → no overrides, no error, silently.
-	let r = loadHostConfig("win11", envWith(agentDir));
+	let r = loadHostConfig("win11", envWith(homeDir));
 	expect(r.entry === undefined && r.error === undefined, "missing file → no overrides, no error", JSON.stringify(r));
 
 	writeFileSync(
@@ -105,11 +105,11 @@ console.log("\n=== per-host config file (<agent-dir>/pi-remote-exec.json) ===");
 			},
 		}),
 	);
-	r = loadHostConfig("win11", envWith(agentDir));
+	r = loadHostConfig("win11", envWith(homeDir));
 	expect(r.entry?.shell === "C:\\cygwin64\\bin\\bash.exe" && r.entry?.powershell === "pwsh", "host entry parsed", JSON.stringify(r));
-	expect(loadHostConfig("nope", envWith(agentDir)).entry === undefined, "unknown host → no entry");
-	expect(loadHostConfig("a1@192.168.31.12", envWith(agentDir)).entry?.backend === "powershell", "exact user@host key match");
-	expect(loadHostConfig("bad", envWith(agentDir)).entry?.shell === undefined, "non-string field ignored");
+	expect(loadHostConfig("nope", envWith(homeDir)).entry === undefined, "unknown host → no entry");
+	expect(loadHostConfig("a1@192.168.31.12", envWith(homeDir)).entry?.backend === "powershell", "exact user@host key match");
+	expect(loadHostConfig("bad", envWith(homeDir)).entry?.shell === undefined, "non-string field ignored");
 
 	// Precedence + semantics: file wins per-field over env; unset file fields keep env values.
 	const envOpts = loadOptions({ PI_REMOTE_EXEC_SHELL: "bash", PI_REMOTE_EXEC_BACKEND: "posix" } as NodeJS.ProcessEnv);
@@ -125,13 +125,13 @@ console.log("\n=== per-host config file (<agent-dir>/pi-remote-exec.json) ===");
 
 	// Malformed file → reported as error, never throws (activation continues without overrides).
 	writeFileSync(file, "{ not json");
-	r = loadHostConfig("win11", envWith(agentDir));
+	r = loadHostConfig("win11", envWith(homeDir));
 	expect(r.entry === undefined && typeof r.error === "string", "malformed JSON → error reported, no throw", JSON.stringify(r));
 	writeFileSync(file, JSON.stringify({ hosts: [] }));
-	r = loadHostConfig("win11", envWith(agentDir));
+	r = loadHostConfig("win11", envWith(homeDir));
 	expect(r.error !== undefined, "hosts not an object → error");
 
-	rmSync(agentDir, { recursive: true, force: true });
+	rmSync(homeDir, { recursive: true, force: true });
 }
 
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);

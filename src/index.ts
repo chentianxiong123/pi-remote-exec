@@ -38,7 +38,7 @@ import {
 	createWriteToolDefinition,
 	type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, shellSplit } from "./config.ts";
+import { applyHostConfig, hostConfigPath, loadConfig, loadHostConfig, loadOptions, shellSplit } from "./config.ts";
 import {
 	createRemoteEditOperations,
 	createRemoteFindOperations,
@@ -122,7 +122,7 @@ export default function (pi: ExtensionAPI) {
 		default: "",
 	});
 
-	// Per-host config (<agent-dir>/pi-remote-exec.json) overrides global env per-field — the env
+	// Per-host config (~/.pi/pi-remote-exec/config.json, the extension's own dir) overrides global env per-field — the env
 	// knobs are global and would poison every other host; the file is the per-machine knob (e.g.
 	// which of several co-installed bashes a Windows host uses). Precedence: file > env > auto.
 	const resolveHostConfig = (
@@ -212,7 +212,11 @@ export default function (pi: ExtensionAPI) {
 				if (activeConfig) {
 					await notifyReport(activeConfig, ctx);
 				} else {
-					ctx.ui.notify("pi-remote-exec: OFF — tools are local. Usage: /remote-exec on <host> [ssh args...]", "info");
+					// Surface the per-host config location so users can find/inspect it without side effects.
+					ctx.ui.notify(
+						`pi-remote-exec: OFF — tools are local. Per-host config (optional): ${hostConfigPath(process.env)}. Usage: /remote-exec on <host> [ssh args...]`,
+						"info",
+					);
 				}
 				return;
 			}

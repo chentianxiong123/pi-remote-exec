@@ -233,6 +233,7 @@ async function runPi(
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		PI_CODING_AGENT_DIR: agentDir,
+		PI_REMOTE_EXEC_HOME: agentDir, // isolate the extension's own config dir (no real ~/.pi/pi-remote-exec)
 		PI_REMOTE_EXEC_SSH_ARGS: sshArgs,
 		PI_REMOTE_EXEC_PATH_MAP: `${process.cwd()}=${E2E_DIR}`,
 		PI_REMOTE_EXEC_SHELL: "login", // exercise the login-shell (busybox ash) path
@@ -330,6 +331,7 @@ async function runRpcManualToggle(marker: string) {
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		PI_CODING_AGENT_DIR: agentDir,
+		PI_REMOTE_EXEC_HOME: agentDir, // isolate the extension's own config dir (no real ~/.pi/pi-remote-exec)
 		PI_REMOTE_EXEC_SSH_ARGS: sshArgs,
 		PI_REMOTE_EXEC_PATH_MAP: `${process.cwd()}=${E2E_DIR}`,
 		PI_REMOTE_EXEC_SHELL: "login",
