@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, saveHostConfigEntry, shellSplit } from "../src/config.ts";
+import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, saveHostConfigEntry, shellSplit } from "../src/config.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -195,6 +195,26 @@ console.log("\n=== target profile: extended fields (sshArgs/pathMap/remoteCwd) +
 	expect(res3.ok === false && typeof res3.error === "string", "save refuses malformed existing file", JSON.stringify(res3));
 
 	rmSync(homeDir, { recursive: true, force: true });
+}
+
+console.log("\n=== parseProfilePatch (setup key=value) ===");
+{
+	let r = parseProfilePatch(["backend=powershell"]);
+	expect(r.error === undefined && r.patch?.backend === "powershell", "backend=powershell", JSON.stringify(r));
+	r = parseProfilePatch(["backend=powershell", "remoteCwd=C:/work", "shell=auto"]);
+	expect(r.patch?.backend === "powershell" && r.patch?.remoteCwd === "C:/work" && r.patch?.shell === "auto", "multi key=value", JSON.stringify(r));
+	r = parseProfilePatch(["C:/legacy-work"]);
+	expect(r.error === undefined && r.patch?.remoteCwd === "C:/legacy-work", "bare token = remoteCwd (legacy)", JSON.stringify(r));
+	r = parseProfilePatch(["pathMap=/a=/b,/c=/d"]);
+	expect(r.patch?.pathMap?.["/a"] === "/b" && r.patch?.pathMap?.["/c"] === "/d", "pathMap pairs", JSON.stringify(r));
+	r = parseProfilePatch(["backend=cmd"]);
+	expect(typeof r.error === "string" && r.error.includes("backend must be"), "bad backend rejected", JSON.stringify(r));
+	r = parseProfilePatch(["bogus=1"]);
+	expect(typeof r.error === "string" && r.error.includes("unknown key"), "unknown key rejected", JSON.stringify(r));
+	r = parseProfilePatch([]);
+	expect(typeof r.error === "string", "empty → error", JSON.stringify(r));
+	r = parseProfilePatch(["C:/a", "C:/b"]);
+	expect(typeof r.error === "string" && r.error.includes("two bare paths"), "two bare paths rejected", JSON.stringify(r));
 }
 
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);

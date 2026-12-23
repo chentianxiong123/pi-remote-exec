@@ -47,9 +47,9 @@ import {
 	loadOptions,
 	saveHostConfigEntry,
 	shellSplit,
-	type HostFileConfig,
+	parseProfilePatch,
 } from "./config.ts";
-import { defaultSshConfigPath, listSshAliases } from "./ssh-config.ts";
+import { defaultSshConfigPath, listSshAliases, parseSshConfig } from "./ssh-config.ts";
 import {
 	createRemoteEditOperations,
 	createRemoteFindOperations,
@@ -270,52 +270,60 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (sub === "ls") {
 				const sshCfgPath = process.env.PI_REMOTE_EXEC_SSH_CONFIG?.trim() || undefined;
-				const aliases = listSshAliases(sshCfgPath);
+				const hosts = parseSshConfig(sshCfgPath);
+				const hostByAlias = new Map(hosts.map((h) => [h.alias, h]));
 				const store = loadAllHostConfigs(process.env);
+				const aliases = hosts.map((h) => h.alias);
 				const all = [...aliases, ...Object.keys(store.hosts).filter((k) => !aliases.includes(k))];
-				const lines = [
-					`pi-remote-exec targets — ssh aliases (${sshCfgPath ?? defaultSshConfigPath()}) + profiles (${store.path}):`,
-				];
+				const lines = [`pi-remote-exec targets — ssh (${sshCfgPath ?? defaultSshConfigPath()}) + profiles (${store.path}):`];
 				if (store.error) lines.push(`  ! profile file error: ${store.error}`);
 				if (all.length === 0) lines.push("  (no ssh Host aliases found and no profiles)");
 				for (const key of all) {
+					const h = hostByAlias.get(key);
+					const reach =
+						h && h.HostName
+							? `${h.User ? h.User + "@" : ""}${h.HostName}${h.Port && h.Port !== "22" ? ":" + h.Port : ""}`
+							: "-";
 					const p = store.hosts[key];
 					if (!p) {
-						lines.push(`  · ${key.padEnd(16)} no profile — defaults apply`);
+						lines.push(`  · ${key.padEnd(14)}  ${reach.padEnd(26)}  backend=auto  shell=auto  (no profile — defaults apply)`);
 					} else {
-						const bits: string[] = [];
-						if (p.remoteCwd) bits.push(`cwd=${p.remoteCwd}`);
-						if (p.pathMap) bits.push(`pathMap=${Object.keys(p.pathMap).length} entr(y/ies)`);
-						if (p.shell) bits.push(`shell=${p.shell}`);
-						if (p.backend) bits.push(`backend=${p.backend}`);
-						if (p.powershell) bits.push(`pwsh=${p.powershell}`);
-						if (p.sshArgs) bits.push("sshArgs=yes");
-						lines.push(`  ✓ ${key.padEnd(16)} ${bits.join("  ") || "(defaults)"}`);
+						const backend = p.backend === "posix" || p.backend === "powershell" ? `${p.backend}(explicit)` : "auto";
+						const shell = p.shell && p.shell !== "auto" ? `${p.shell}(explicit)` : "auto";
+						const cwd = p.remoteCwd ? `cwd=${p.remoteCwd}` : p.pathMap ? `pathMap=${Object.keys(p.pathMap).length}` : "cwd=unset";
+						const extra = [p.powershell ? `pwsh=${p.powershell}` : null, p.sshArgs ? "sshArgs=set" : null]
+							.filter(Boolean)
+							.join("  ");
+						lines.push(`  ✓ ${key.padEnd(14)}  ${reach.padEnd(26)}  backend=${backend}  shell=${shell}  ${cwd}${extra ? "  " + extra : ""}`);
 					}
 				}
-				lines.push("  ✓ = profile exists · create one: /remote-exec setup <alias> [remoteCwd]");
+				lines.push("  ✓ = profile exists · set fields: /remote-exec setup <alias> backend=powershell remoteCwd=… shell=… pathMap=A=B,…");
 				ctx.ui.notify(lines.join("\n"), "info");
 				return;
 			}
 			if (sub === "setup") {
 				const alias = argHost;
 				if (!alias) {
-					ctx.ui.notify(usageError("Usage: /remote-exec setup <alias> [remoteCwd]  — writes the target profile"), "error");
+					ctx.ui.notify(
+						usageError("Usage: /remote-exec setup <alias> [key=value ...]  keys: backend|shell|remoteCwd|pathMap|sshArgs|powershell"),
+						"error",
+					);
 					return;
 				}
-				const remoteCwd = argSshArgs?.[0]?.trim();
-				const patch: HostFileConfig = remoteCwd ? { remoteCwd } : {};
+				const { patch, error } = parseProfilePatch(argSshArgs ?? []);
+				if (error || !patch) {
+					ctx.ui.notify(usageError(`/remote-exec setup <alias> [key=value ...] — ${error ?? "nothing to set"}`), "error");
+					return;
+				}
 				const res = saveHostConfigEntry(alias, patch, process.env);
 				if (!res.ok) {
 					ctx.ui.notify(`pi-remote-exec: setup failed: ${res.error}`, "error");
 					return;
 				}
-				ctx.ui.notify(
-					remoteCwd
-						? `pi-remote-exec: saved profile for ${alias} → ${res.path} (remoteCwd=${remoteCwd}). Activate: /remote-exec ${alias}`
-						: `pi-remote-exec: profile for ${alias} created at ${res.path}. Set a workspace: /remote-exec setup ${alias} <remote-path>`,
-					"info",
-				);
+				const desc = Object.entries(patch)
+					.map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`)
+					.join("  ");
+				ctx.ui.notify(`pi-remote-exec: saved ${desc} for ${alias} → ${res.path}. View: /remote-exec ls`, "info");
 				return;
 			}
 			// sub === "on" (explicit or via bare alias)

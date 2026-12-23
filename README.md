@@ -69,8 +69,8 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 pi --remote-exec win11        # 一个词。无 env、无 pathMap、无转义（全局装了扩展时连 -e 都不用）
 pi --remote-exec win11 -c     # 续 win11 的会话
 # 会话内：
-/remote-exec ls               # 列出 ssh 别名 + 哪些有档案（✓/·）
-/remote-exec setup win11 C:/Users/a1/pire-work   # 一次性设好工作目录，落盘
+/remote-exec ls               # 列全部目标：ssh 别名 + 到达方式(HostName/User/Port) + 档案(backend/shell/cwd，标显式/自动)
+/remote-exec setup win11 backend=powershell remoteCwd=C:/Users/a1/pire-work   # 一次性配置落盘（键值；裸路径也可 = remoteCwd）
 /remote-exec win11            # 裸别名 = on win11（开启）
 /remote-exec off              # 回本地
 ```
@@ -94,8 +94,8 @@ pi --remote-exec win11 -c     # 续 win11 的会话
   - `shell`（`login`/`auto`/路径）、`backend`（`auto|posix|powershell`）、`powershell`（数据面 PS 可执行名）、`sshArgs`（同 env 语法）。
 - **优先级：档案 > 全局 env > 自动探测**（按字段覆盖；`pathMap` 是合并）。
 - `shell: "auto"` 选择顺序：POSIX → 登录 shell `command -v bash`；Windows → Git 标准安装路径 → PATH 里的 `bash`（**排除 WSL 启动器** `System32\bash.exe`）。
-- **首次使用**：`/remote-exec <别名>` 无档案也能开（默认值）；若会话 cwd 在 B 上不存在，bash 会报错并提示 `/remote-exec setup <host> <remote-path>`——设一次就落盘，下次一个词。
-- `/remote-exec ls` 读 `~/.ssh/config`（`PI_REMOTE_EXEC_SSH_CONFIG` 可覆盖）列别名；激活时 `pi.appendEntry` 给会话打目标标签（会话可追溯，不发模型）。
+- **首次使用**：`/remote-exec <别名>` 无档案也能开（默认值）；若会话 cwd 在 B 上不存在，bash 会报错并提示 `/remote-exec setup <host> remoteCwd=<remote-path>`——设一次就落盘，下次一个词。
+- `/remote-exec ls` 读 `~/.ssh/config`（`PI_REMOTE_EXEC_SSH_CONFIG` 可覆盖）列**全部目标**：别名 + 到达方式（HostName/User/Port）+ 档案（backend/shell/cwd，各标显式/自动）；激活时 `pi.appendEntry` 给会话打目标标签（会话可追溯，不发模型）。
 - 文件坏了只警告不中断；`status`/激活报告显示 shell 来源 `(host-config)`/`(env)`/无后缀=自动。
 - 真机验证（win11）：档案指向不存在路径 → 命令打到该路径（覆盖生效）；显式 Git Bash → 正常；裸别名/`ls`/`setup` 均在 smoke-extension 覆盖。
 
@@ -294,7 +294,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **MCP 远端化**：SSH 取 B 的 mcp.json（用户级+项目级按 pi 规则合并）→ 官方 `pi.registerMcpServer()`；stdio 经 ssh 包装进程落 B，loopback http 自动 `ssh -L` 隧道，A 同名优先跳过；`smoke:mcp` 37 项 + e2e 场景 7（真实 pi 调用落 B）POSIX/PowerShell/musl 容器全绿
 - [x] **真机 Windows 验收（数据面）**：Windows 11 24H2 真机（192.168.31.12，cmd.exe 默认 shell + GBK 代码页 + PS 5.1/pwsh 7.6.7，无 bash/rg/fd）——能力探测自动选 PowerShell 后端；write/read 字节精确（含中文+emoji）、edit、ls、find、pathMap、ENOENT 全过；修复两个真机独有 bug（readdir CRLF 污染、DirectoryNotFoundException 误报 EACCES）；新增命令面护栏（无 POSIX shell 时抛指引错误而非 cmd 乱码）；回归：smoke:file 56 项双后端 + 54 项 musl + e2e 47 项全绿
 - [x] **真机 Windows 命令面（Git Bash，零配置）**：探测自动发现 Git Bash（标准安装路径 + PATH，排除 WSL 启动器）→ 命令经 PowerShell `-EncodedCommand` 包装落 Git Bash（cmd 登录 shell 不碰语法）；退出码显式传播 + CLIXML 噪声抑制；真机实测 bash 5.3 语义（多行循环/引号/中文/stderr/exit code/cwd 错误/零配置）全过；顺带修复 Windows 上 rg 探测恒 false 的 bug（PS 双引号 `\n` 是字面反斜杠 n，改 `[char]10`）；localhost 可复现同路径（PS 后端 + remoteShell=bash，smoke 加 2 项断言）
-- [x] **目标管理器（tmux 式，命名目标+档案+裸别名）**：ssh config 别名 = 传输层地址本，`~/.pi/pi-remote-exec/config.json` = pi 行为层档案（remoteCwd/pathMap/shell/backend/powershell/sshArgs）；`/remote-exec ls`（列别名+档案状态）、`setup <别名> [remoteCwd]`（落盘）、裸别名 `/remote-exec win11` = on；`pi.appendEntry` 打会话目标标签；优先级 档案>env>自动。日常从一坨 env 缩成一个词 `pi --remote-exec win11`；smoke:ssh-config 12 + config 47 + ext 96 覆盖
+- [x] **目标管理器（tmux 式，命名目标+档案+裸别名）**：ssh config 别名 = 传输层地址本，`~/.pi/pi-remote-exec/config.json` = pi 行为层档案（remoteCwd/pathMap/shell/backend/powershell/sshArgs）；`/remote-exec ls`（列全部目标：别名+到达方式+档案，标显式/自动）、`setup <别名> 键=值…`（落盘，backend/shell/remoteCwd/pathMap/sshArgs/powershell；裸路径=remoteCwd）、裸别名 `/remote-exec win11` = on；`pi.appendEntry` 打会话目标标签；优先级 档案>env>自动。日常从一坨 env 缩成一个词 `pi --remote-exec win11`；smoke:ssh-config 20 + config 55 + ext 102 覆盖
 - [x] **中止/超时修复（真机 Win11 用户报告「Esc 中止不了」）**：强制终止改在 `exit` 收敛 + `ssh -O exit` 拆 mux master；实测 abort 30.7s→2.0s；smoke 加 <2.5s 计时断言；顺带清掉了用户会话遗留的 win11 孤儿进程（find / 跑了 35+ 分钟）
 - [x] **Per-host 配置文件（扩展专属目录）**：`~/.pi/pi-remote-exec/config.json`（`hosts.<host>.{shell,backend,powershell}`，`PI_REMOTE_EXEC_HOME` 可覆盖）——按机器覆盖（如 Windows 多 bash 并存时指定用哪个），优先级 文件>env>自动；不往 `~/.pi/agent/` 撒文件（pi 官方无扩展数据目录约定，自建专属目录）；`/remote-exec status` 与激活报告显示 shell 来源 `(host-config)/(env)/auto` + 配置路径；smoke-config 新增 12 项单测 + win11 真机双向证明（配置→不存在路径命中该路径、配置→Git Bash 正常）
 - [ ] **M3** 持久 helper 协议（可选长线）；WSL 发行版场景待验收（当前 B 机 WSL 无发行版）

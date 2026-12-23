@@ -63,11 +63,26 @@ function resolveIncludes(arg: string, configDir: string): string[] {
 	return existsSync(abs) ? [abs] : [];
 }
 
+/** One parsed SSH host block: the alias plus how to reach it. */
+export interface SshHostInfo {
+	alias: string;
+	HostName: string;
+	User: string;
+	/** "22" when not set. */
+	Port: string;
+}
+
 /**
- * List the literal Host aliases in an SSH config file, in file order (deduplicated).
- * Returns [] when the file is missing/unreadable. `configPath` defaults to ~/.ssh/config.
+ * Parse an SSH config into host blocks (alias + HostName/User/Port), in file order, deduplicated
+ * by alias (first wins). Returns [] when the file is missing/unreadable.
+ *
+ * Block semantics: a `Host a b c` line opens a block shared by aliases a, b, c; the following
+ * HostName/User/Port lines fill that block's properties until the next `Host`/`Match`/EOF.
+ * Blocks containing a wildcard token (`*`/`?`) are skipped (not address-book entries). `Match`
+ * blocks are skipped (conditional directives). `Include` recurses (cycle-guarded). Within a block,
+ * a repeated keyword takes the last value (the common single-HostName case is unaffected).
  */
-export function listSshAliases(configPath?: string, seen: Set<string> = new Set()): string[] {
+export function parseSshConfig(configPath?: string, seen: Set<string> = new Set()): SshHostInfo[] {
 	const path = configPath ?? defaultSshConfigPath();
 	if (seen.has(path)) return []; // Include cycle guard
 	seen.add(path);
@@ -79,8 +94,25 @@ export function listSshAliases(configPath?: string, seen: Set<string> = new Set(
 		return [];
 	}
 
-	const aliases: string[] = [];
+	const hosts: SshHostInfo[] = [];
 	const configDir = dirname(path);
+	// Placeholders are pushed into `hosts` AT the Host line (so file order is preserved, even
+	// across an Include that appears later in the file); their props are filled in at flush time.
+	let curEntries: SshHostInfo[] | null = null;
+	let curProps: Record<string, string> | null = null;
+
+	const flush = () => {
+		if (curEntries) {
+			for (const e of curEntries) {
+				e.HostName = curProps?.HostName ?? "";
+				e.User = curProps?.User ?? "";
+				e.Port = curProps?.Port ?? "22";
+			}
+		}
+		curEntries = null;
+		curProps = null;
+	};
+
 	for (const rawLine of text.split(/\r?\n/)) {
 		const line = rawLine.trim();
 		if (!line || line.startsWith("#")) continue; // blank / whole-line comment
@@ -95,18 +127,44 @@ export function listSshAliases(configPath?: string, seen: Set<string> = new Set(
 
 		const kw = tokens[0].toLowerCase();
 		if (kw === "host") {
-			for (const tok of tokens.slice(1)) {
-				if (tok.includes("*") || tok.includes("?")) continue; // wildcard pattern, not an alias
-				if (!aliases.includes(tok)) aliases.push(tok);
-			}
+			flush();
+			const rest = tokens.slice(1);
+			if (rest.some((t) => t.includes("*") || t.includes("?"))) continue; // wildcard block → skip entirely
+			curEntries = rest.map((alias) => {
+				const e: SshHostInfo = { alias, HostName: "", User: "", Port: "22" };
+				hosts.push(e); // immediate → file order preserved
+				return e;
+			});
+			curProps = {};
+		} else if (kw === "match") {
+			flush(); // conditional block — not an address-book entry; stop capturing properties
 		} else if (kw === "include") {
 			for (const arg of tokens.slice(1)) {
 				for (const inc of resolveIncludes(arg, configDir)) {
-					aliases.push(...listSshAliases(inc, seen));
+					hosts.push(...parseSshConfig(inc, seen));
 				}
 			}
+			// NOTE: no flush — an Include inside a Host block doesn't end that block.
+		} else if (curProps && (kw === "hostname" || kw === "user" || kw === "port")) {
+			const prop = kw === "hostname" ? "HostName" : kw === "user" ? "User" : "Port";
+			if (tokens[1] !== undefined) curProps[prop] = tokens[1];
 		}
-		// Match / everything else: ignored for alias discovery.
+		// Other keywords (IdentityFile, ProxyCommand, …): ignored.
 	}
-	return [...new Set(aliases)];
+	flush();
+
+	// Dedup by alias, first wins (preserves file order).
+	const seenAlias = new Set<string>();
+	const out: SshHostInfo[] = [];
+	for (const h of hosts) {
+		if (seenAlias.has(h.alias)) continue;
+		seenAlias.add(h.alias);
+		out.push(h);
+	}
+	return out;
+}
+
+/** List the literal Host aliases in an SSH config file, in file order (deduplicated). */
+export function listSshAliases(configPath?: string, seen: Set<string> = new Set()): string[] {
+	return parseSshConfig(configPath, seen).map((h) => h.alias);
 }

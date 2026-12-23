@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listSshAliases } from "../src/ssh-config.ts";
+import { listSshAliases, parseSshConfig } from "../src/ssh-config.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -114,6 +114,54 @@ try {
 		const p = write("crlf", "Host crlf1\r\n\tHostName x\r\nHost crlf2\r\n");
 		expect(eq(listSshAliases(p), ["crlf1", "crlf2"]), "CRLF/tolerated");
 	}
+
+	console.log("=== parseSshConfig: HostName/User/Port per block ===");
+{
+	const p = write(
+		"blocks",
+		[
+			"Host win11",
+			"    HostName 192.168.31.12",
+			"    User a1",
+			"    Port 2201",
+			"",
+			"Host debian ubuntu",
+			"    HostName 10.0.0.5",
+			"    User dev",
+			"",
+			"Host *",
+			"    User nobody",
+			"Host box",
+			"    HostName 1.2.3.4",
+		].join("\n"),
+	);
+	const byAlias = Object.fromEntries(parseSshConfig(p).map((h) => [h.alias, h]));
+	expect(byAlias.win11.HostName === "192.168.31.12" && byAlias.win11.User === "a1" && byAlias.win11.Port === "2201", "win11 block props", JSON.stringify(byAlias.win11));
+	expect(byAlias.debian.HostName === "10.0.0.5" && byAlias.debian.User === "dev" && byAlias.debian.Port === "22", "multi-alias block shares props, default port", JSON.stringify(byAlias.debian));
+	expect(byAlias.ubuntu.HostName === "10.0.0.5", "second alias of block gets same props");
+	expect(byAlias.box.User === "" && byAlias.box.HostName === "1.2.3.4", "wildcard block's User does not leak to next block", JSON.stringify(byAlias.box));
+	expect(!("*" in byAlias), "wildcard alias excluded");
+}
+
+console.log("=== parseSshConfig: Match block skipped ===");
+{
+	const p = write(
+		"matchblock",
+		["Host real", "    HostName 9.9.9.9", "Match host real", "    User conditional", "    Port 3333"].join("\n"),
+	);
+	const byAlias = Object.fromEntries(parseSshConfig(p).map((h) => [h.alias, h]));
+	expect(byAlias.real.User === "" && byAlias.real.Port === "22", "Match-block props not applied to Host block", JSON.stringify(byAlias.real));
+}
+
+console.log("=== parseSshConfig: Include brings full blocks ===");
+{
+	mkdirSync(join(dir, "inc2"), { recursive: true });
+	writeFileSync(join(dir, "inc2", "more"), "Host included-box\n    HostName 8.8.8.8\n    User root\n");
+	const p = write("inc-main", [`Include ${join(dir, "inc2")}/more`, "Host main-box"].join("\n"));
+	const byAlias = Object.fromEntries(parseSshConfig(p).map((h) => [h.alias, h]));
+	expect(byAlias["included-box"]?.HostName === "8.8.8.8" && byAlias["included-box"]?.User === "root", "included block parsed with props", JSON.stringify(byAlias["included-box"]));
+	expect(byAlias["main-box"] !== undefined, "main alias still present");
+}
 } finally {
 	rmSync(dir, { recursive: true, force: true });
 }

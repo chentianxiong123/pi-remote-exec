@@ -289,17 +289,18 @@ console.log("\n=== target manager: ls / setup / bare alias ===");
 	process.env.PI_REMOTE_EXEC_SSH_CONFIG = sshFixture;
 	process.env.PI_REMOTE_EXEC_HOME = homeDir;
 	try {
-		// ls: fixture aliases listed, none profiled yet.
+		// ls: fixture aliases listed with reach info, none profiled yet.
 		notifications.length = 0;
 		await runCommand("ls");
 		const lsOut = lastMsg();
 		expect(lsOut.includes("pilotest") && lsOut.includes("another-box"), "ls lists ssh config aliases", lsOut);
 		expect(lsOut.includes("· pilotest") && lsOut.includes("no profile"), "ls marks alias without profile", lsOut);
+		expect(lsOut.includes("localhost"), "ls shows reach (HostName) parsed from ssh config", lsOut);
 
-		// setup: writes a profile under PI_REMOTE_EXEC_HOME.
+		// setup (legacy positional remoteCwd): writes a profile under PI_REMOTE_EXEC_HOME.
 		notifications.length = 0;
 		await runCommand("setup pilotest C:/pire-work");
-		expect(lastMsg().includes("saved profile for pilotest"), "setup reports save", lastMsg());
+		expect(lastMsg().includes("saved") && lastMsg().includes("for pilotest"), "setup reports save", lastMsg());
 		expect(existsSync(join(homeDir, "config.json")), "setup wrote config.json under PI_REMOTE_EXEC_HOME");
 
 		// ls again: pilotest now ✓ with its remoteCwd.
@@ -307,6 +308,24 @@ console.log("\n=== target manager: ls / setup / bare alias ===");
 		await runCommand("ls");
 		const lsOut2 = lastMsg();
 		expect(lsOut2.includes("✓ pilotest") && lsOut2.includes("cwd=C:/pire-work"), "ls shows profile with remoteCwd", lsOut2);
+
+		// setup key=value: explicit backend (the "win11 → powershell" case), merged with remoteCwd.
+		notifications.length = 0;
+		await runCommand("setup pilotest backend=powershell");
+		expect(lastMsg().includes("backend=powershell"), "setup key=value reports save", lastMsg());
+		notifications.length = 0;
+		await runCommand("ls");
+		const lsOut3 = lastMsg();
+		expect(lsOut3.includes("backend=powershell(explicit)"), "ls shows explicit backend", lsOut3);
+		expect(lsOut3.includes("cwd=C:/pire-work"), "ls keeps remoteCwd after backend merge", lsOut3);
+
+		// setup rejects unknown keys / bad values.
+		notifications.length = 0;
+		await runCommand("setup pilotest bogus=1");
+		expect(lastMsg().includes("unknown key"), "setup rejects unknown key", lastMsg());
+		notifications.length = 0;
+		await runCommand("setup pilotest backend=cmd");
+		expect(lastMsg().includes("backend must be"), "setup rejects bad backend value", lastMsg());
 		expect(lsOut2.includes("· another-box"), "other alias still unprofiled", lsOut2);
 
 		// Bare alias: `/remote-exec <host>` behaves like `on <host>` (host is a valid ssh target).

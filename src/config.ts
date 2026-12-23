@@ -272,6 +272,69 @@ export function saveHostConfigEntry(
 }
 
 /**
+ * Parse `setup` arguments into a profile patch. Accepts `key=value` tokens (backend / shell /
+ * remoteCwd / pathMap / sshArgs / powershell) plus one legacy bare token (= remoteCwd).
+ * Returns `{ patch }` on success or `{ error }` with an actionable message; never throws.
+ */
+export function parseProfilePatch(args: string[]): { patch?: HostFileConfig; error?: string } {
+	const patch: HostFileConfig = {};
+	let hasField = false;
+	for (const tok of args) {
+		const eq = tok.indexOf("=");
+		if (eq === -1) {
+			// Legacy positional form: `setup <alias> <remoteCwd>` — one bare token = remoteCwd.
+			if (patch.remoteCwd !== undefined) return { error: `got two bare paths ("${tok}") — use remoteCwd=… for clarity` };
+			patch.remoteCwd = tok;
+			hasField = true;
+			continue;
+		}
+		if (eq === 0) return { error: `empty key in "${tok}"` };
+		const key = tok.slice(0, eq).trim();
+		const val = tok.slice(eq + 1).trim();
+		switch (key) {
+			case "backend":
+				if (!["auto", "posix", "powershell"].includes(val)) return { error: `backend must be auto|posix|powershell, got "${val}"` };
+				patch.backend = val;
+				hasField = true;
+				break;
+			case "shell":
+				patch.shell = val;
+				hasField = true;
+				break;
+			case "remoteCwd":
+				patch.remoteCwd = val;
+				hasField = true;
+				break;
+			case "sshArgs":
+				patch.sshArgs = val;
+				hasField = true;
+				break;
+			case "powershell":
+				patch.powershell = val;
+				hasField = true;
+				break;
+			case "pathMap": {
+				const pm: Record<string, string> = {};
+				for (const pair of val.split(",")) {
+					const p = pair.indexOf("=");
+					if (p <= 0) continue;
+					const from = pair.slice(0, p).trim();
+					const to = pair.slice(p + 1).trim();
+					if (from && to) pm[from] = to;
+				}
+				if (Object.keys(pm).length === 0) return { error: `pathMap needs A=B,A2=B2 pairs, got "${val}"` };
+				patch.pathMap = pm;
+				hasField = true;
+				break;
+			}
+			default:
+				return { error: `unknown key "${key}" — valid: backend, shell, remoteCwd, pathMap, sshArgs, powershell` };
+		}
+	}
+	return hasField ? { patch } : { error: "nothing to set — give key=value (e.g. backend=powershell)" };
+}
+
+/**
  * Merge a host-file entry over env-derived options (file wins per-field; unset file fields keep
  * the env value). `shell` mirrors the env semantics: "login" disables auto-detection, "auto"
  * re-enables it (clearing any env-set shell), anything else names the shell explicitly.
