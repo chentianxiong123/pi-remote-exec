@@ -52,13 +52,34 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 | `PI_REMOTE_EXEC_HOST` | **必填**。SSH 目标：`user@host` 或 ssh config 别名 | `dev@192.168.1.50` |
 | `PI_REMOTE_EXEC_SSH_ARGS` | 可选。追加的 ssh 参数（支持单/双引号与反斜杠转义，可含空格） | `-i "/my keys/id" -o "ProxyCommand=ssh -W %h:%p jump"` |
 | `PI_REMOTE_EXEC_PATH_MAP` | 可选。A/B 机路径前缀映射（用于 cwd **和文件路径**；支持 `/` 与 `\` 混用并自动规范化，如 `C:\work=/work`） | `/home/a=/home/dev,/data=/mnt/data` |
-| `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明）。Windows B 装了 Git Bash 会**自动探测、无需设置**；显式设置则覆盖自动探测 | `bash` |
+| `PI_REMOTE_EXEC_SHELL` | 可选。远端执行命令所用的 shell；`login` = 强制用登录 shell（关闭自动探测）（见下方 musl 说明）。Windows B 装了 Git Bash 会**自动探测、无需设置**；显式设置则覆盖自动探测。**注意：env 是全局的**——按机器区分用下面的 `pi-remote-exec.json` | `bash` |
 | `PI_REMOTE_EXEC_BACKEND` | 可选。文件操作后端：`auto`（默认，探测）\|`posix`\|`powershell` | `powershell` |
 | `PI_REMOTE_EXEC_POWERSHELL` | 可选。远端 PowerShell 可执行名/路径（默认 `powershell`） | `powershell.exe` |
 | `PI_REMOTE_EXEC_PI_ENV` | 可选。是否转发 pi 的会话契约变量（默认开）；`0`/`false`/`off` 关闭 | `0` |
 | `PI_REMOTE_EXEC_ENV` | 可选。额外显式传给远端命令的环境变量：`KEY=value` 直接设，裸 `KEY` 表示从 pi 进程环境转发（不存在则不设），逗号分隔 | `NODE_ENV=development,HTTP_PROXY,GIT_AUTHOR_NAME` |
 
 默认（未设 `PI_REMOTE_EXEC_HOST`、未传 `--remote-exec`、未执行 `/remote-exec on`）扩展不注册任何工具，保持内置本地行为——**默认惰性、手动开启**。
+
+### Per-host 配置：`<agent-dir>/pi-remote-exec.json`
+
+上面的 env 都是**全局**的——给一台机器设 `PI_REMOTE_EXEC_SHELL` 会污染所有其他会话。要按机器区分（比如一台 Windows 上并存多个 bash，指定用哪个），用这个文件（`$PI_CODING_AGENT_DIR/pi-remote-exec.json`，默认 `~/.pi/agent/pi-remote-exec.json`）：
+
+```json
+{
+  "hosts": {
+    "win11":  { "shell": "C:\\cygwin64\\bin\\bash.exe" },
+    "debian": { "shell": "auto", "backend": "auto" },
+    "a1@192.168.31.12": { "powershell": "pwsh" }
+  }
+}
+```
+
+- `hosts` 的键 = 你原样输入的 host 串（`/remote-exec on` / `--remote-exec` / `PI_REMOTE_EXEC_HOST` 里写什么就是什么；不做 ssh config 别名解析）。
+- 字段：`shell`（`login` = 强制登录 shell；`auto` = 自动探测；其他 = 显式 shell 路径/名）、`backend`（`auto|posix|powershell`）、`powershell`（数据面 PowerShell 可执行名/路径）。
+- **优先级：per-host 文件 > 全局 env > 自动探测**（文件按字段覆盖；文件没写的字段沿用 env 值）。
+- `shell: "auto"`（默认）时的选择顺序：POSIX → 登录 shell 里 `command -v bash`；Windows → Git 标准安装路径（ProgramFiles / ProgramFiles(x86) / LOCALAPPDATA 下的 `Git\bin\bash.exe`）→ PATH 里的 `bash`（**排除 WSL 启动器** `System32\bash.exe`，它会遮蔽真 Git Bash 且无发行版时报错）。
+- 文件坏了只警告不中断会话；`/remote-exec status` 与激活报告会显示 shell 来源：`(host-config)` / `(env)` / 无后缀 = 自动探测。
+- 真机验证（win11）：配置指向不存在路径 → 命令打到配置的路径（证明覆盖生效、没走自动探测）；配置显式 Git Bash → 正常工作。
 
 ### 无痕提示词（把 pi 原版提示词的机器输入换成 B 的）
 
@@ -213,7 +234,7 @@ PI_REMOTE_EXEC_HOST=win11 pi --print "..."
 | Windows（无任何 POSIX shell） | PowerShell 后端（自动） | 抛清晰指引错误（装 Git Bash/WSL 或设 `PI_REMOTE_EXEC_SHELL`） |
 
 全局 env（`PI_REMOTE_EXEC_SHELL` 等）只在需要覆盖自动探测时才设——多目标环境（win11+debian 混用）下**不要**设全局 shell，
-让每台 B 自己探测。
+让每台 B 自己探测；真要按机器指定（比如多个 bash 选哪个），用 `<agent-dir>/pi-remote-exec.json`（见上面「Per-host 配置」）。
 
 ### `grep` 远端化（execute 覆盖，按 pi 文档指引）
 
@@ -252,6 +273,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **MCP 远端化**：SSH 取 B 的 mcp.json（用户级+项目级按 pi 规则合并）→ 官方 `pi.registerMcpServer()`；stdio 经 ssh 包装进程落 B，loopback http 自动 `ssh -L` 隧道，A 同名优先跳过；`smoke:mcp` 37 项 + e2e 场景 7（真实 pi 调用落 B）POSIX/PowerShell/musl 容器全绿
 - [x] **真机 Windows 验收（数据面）**：Windows 11 24H2 真机（192.168.31.12，cmd.exe 默认 shell + GBK 代码页 + PS 5.1/pwsh 7.6.7，无 bash/rg/fd）——能力探测自动选 PowerShell 后端；write/read 字节精确（含中文+emoji）、edit、ls、find、pathMap、ENOENT 全过；修复两个真机独有 bug（readdir CRLF 污染、DirectoryNotFoundException 误报 EACCES）；新增命令面护栏（无 POSIX shell 时抛指引错误而非 cmd 乱码）；回归：smoke:file 56 项双后端 + 54 项 musl + e2e 47 项全绿
 - [x] **真机 Windows 命令面（Git Bash，零配置）**：探测自动发现 Git Bash（标准安装路径 + PATH，排除 WSL 启动器）→ 命令经 PowerShell `-EncodedCommand` 包装落 Git Bash（cmd 登录 shell 不碰语法）；退出码显式传播 + CLIXML 噪声抑制；真机实测 bash 5.3 语义（多行循环/引号/中文/stderr/exit code/cwd 错误/零配置）全过；顺带修复 Windows 上 rg 探测恒 false 的 bug（PS 双引号 `\n` 是字面反斜杠 n，改 `[char]10`）；localhost 可复现同路径（PS 后端 + remoteShell=bash，smoke 加 2 项断言）
+- [x] **Per-host 配置文件**：`<agent-dir>/pi-remote-exec.json`（`hosts.<host>.{shell,backend,powershell}`）——按机器覆盖（如 Windows 多 bash 并存时指定用哪个），优先级 文件>env>自动；`/remote-exec status` 与激活报告显示 shell 来源 `(host-config)/(env)/auto`；smoke-config 新增 12 项单测 + win11 真机双向证明（配置→不存在路径命中该路径、配置→Git Bash 正常）
 - [ ] **M3** 持久 helper 协议（可选长线）；WSL 发行版场景待验收（当前 B 机 WSL 无发行版）
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
 - [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）

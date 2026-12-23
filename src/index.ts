@@ -38,7 +38,7 @@ import {
 	createWriteToolDefinition,
 	type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { loadConfig, loadOptions, shellSplit } from "./config.ts";
+import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, shellSplit } from "./config.ts";
 import {
 	createRemoteEditOperations,
 	createRemoteFindOperations,
@@ -95,6 +95,8 @@ export default function (pi: ExtensionAPI) {
 	let activeConfig: RemoteExecConfig | null = null;
 	let remoteProfile: { mappedCwd: string; profile: RemoteProfile } | null = null;
 	let remoteMcp: RemoteMcpState | null = null;
+	/** Where the effective command-plane shell came from (for the status/report display). */
+	let activeShellSource: "host-config" | "env" | undefined;
 
 	// Respect pi's own CLI switches: if the user disabled context files / skills, the remote
 	// profile must not inject them either (pi on B would behave the same way).
@@ -120,13 +122,36 @@ export default function (pi: ExtensionAPI) {
 		default: "",
 	});
 
+	// Per-host config (<agent-dir>/pi-remote-exec.json) overrides global env per-field — the env
+	// knobs are global and would poison every other host; the file is the per-machine knob (e.g.
+	// which of several co-installed bashes a Windows host uses). Precedence: file > env > auto.
+	const resolveHostConfig = (
+		host: string,
+		ctx: any,
+		extraSshArgs?: string[],
+	): { config: RemoteExecConfig; shellSource?: "host-config" | "env" } => {
+		const hostCfg = loadHostConfig(host, process.env);
+		if (hostCfg.error) {
+			ctx?.ui?.notify(`pi-remote-exec: ignoring ${hostCfg.path} (${hostCfg.error})`, "warning");
+		}
+		const opts = applyHostConfig(loadOptions(process.env), hostCfg.entry);
+		return {
+			config: { ...opts, host, sshArgs: extraSshArgs ?? opts.sshArgs },
+			shellSource:
+				hostCfg.entry?.shell !== undefined ? "host-config" : process.env.PI_REMOTE_EXEC_SHELL?.trim() ? "env" : undefined,
+		};
+	};
+
 	const notifyReport = async (config: RemoteExecConfig, ctx: { ui: { notify: (m: string, l: string) => void } }) => {
 		const caps = await probeCapabilities(config);
 		const backend = config.backend && config.backend !== "auto" ? config.backend : caps.backend;
-		const shell = caps.hasBash ? "bash" : caps.gitBashPath ? "gitbash" : caps.loginShell || "login";
+		const autoShell = caps.hasBash ? "bash" : caps.gitBashPath ? "gitbash" : caps.loginShell || "login";
+		const shell = config.remoteShell ?? autoShell;
+		const source = activeShellSource ?? (config.remoteShell ? "env" : undefined);
+		const shellLabel = source ? `${shell} (${source})` : shell;
 		const rg = caps.hasRg ? "rg" : "no-rg";
 		ctx.ui.notify(
-			`pi-remote-exec: bash/read/write/edit/ls/find/grep → ${config.host} [os=${caps.os} shell=${shell} backend=${backend} ${rg}]`,
+			`pi-remote-exec: bash/read/write/edit/ls/find/grep → ${config.host} [os=${caps.os} shell=${shellLabel} backend=${backend} ${rg}]`,
 			"info",
 		);
 		if (!caps.hasRg) {
@@ -164,6 +189,7 @@ export default function (pi: ExtensionAPI) {
 		const old = activeConfig;
 		registerLocalTools(pi, cwd);
 		activeConfig = null;
+		activeShellSource = undefined;
 		remoteProfile = null;
 		disableRemoteMcp(pi, remoteMcp);
 		remoteMcp = null;
@@ -195,7 +221,6 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (sub === "on") {
-				const opts = loadOptions(process.env);
 				const argHost = tokens[1];
 				const argSshArgs = tokens.length > 2 ? tokens.slice(2) : undefined;
 				const host = argHost ?? process.env.PI_REMOTE_EXEC_HOST?.trim();
@@ -206,11 +231,8 @@ export default function (pi: ExtensionAPI) {
 					);
 					return;
 				}
-				const config: RemoteExecConfig = {
-					...opts,
-					host,
-					sshArgs: argSshArgs ?? opts.sshArgs,
-				};
+				const { config, shellSource } = resolveHostConfig(host, ctx, argSshArgs);
+				activeShellSource = shellSource;
 				await activate(config, cwd, ctx);
 				return;
 			}
@@ -224,7 +246,8 @@ export default function (pi: ExtensionAPI) {
 		const envCfg = loadConfig(process.env);
 		const host = typeof flagHost === "string" && flagHost.trim() ? flagHost.trim() : envCfg?.host;
 		if (!host) return; // inert by default — use /remote-exec on, --remote-exec, or PI_REMOTE_EXEC_HOST
-		const config: RemoteExecConfig = { ...loadOptions(process.env), host };
+		const { config, shellSource } = resolveHostConfig(host, ctx);
+		activeShellSource = shellSource;
 		await activate(config, ctx?.cwd || process.cwd(), ctx);
 	});
 

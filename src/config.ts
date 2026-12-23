@@ -1,6 +1,9 @@
 /**
  * Environment configuration for pi-remote-exec (pure parsing, no pi imports → unit-testable).
  */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { RemoteExecConfig } from "./remote-ops.ts";
 
 /**
@@ -125,4 +128,102 @@ export function loadConfig(env: NodeJS.ProcessEnv): RemoteExecConfig | null {
 	const host = env.PI_REMOTE_EXEC_HOST?.trim();
 	if (!host) return null;
 	return { host, ...loadOptions(env) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-host config file: <agent-dir>/pi-remote-exec.json
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Per-host overrides from `<agent-dir>/pi-remote-exec.json` (agent dir = $PI_CODING_AGENT_DIR or
+ * ~/.pi/agent). Host keys match EXACTLY the string passed to `/remote-exec on` / `--remote-exec` /
+ * PI_REMOTE_EXEC_HOST (e.g. "win11" or "a1@192.168.31.12" — no ssh-config alias resolution).
+ *
+ * Why this exists: the env knobs are global — setting PI_REMOTE_EXEC_SHELL for one machine poisons
+ * every other session. This file is the per-machine knob (e.g. which of several bashes a Windows
+ * host uses). Precedence: per-host file > global env > auto-detection.
+ */
+export interface HostFileConfig {
+	/** "login" = force login shell; "auto" = auto-detect; anything else = explicit shell path/name. */
+	shell?: string;
+	/** "auto" | "posix" | "powershell" — file-operations backend. */
+	backend?: string;
+	/** PowerShell executable name/path for the data plane (default "powershell" = Windows PowerShell 5.1). */
+	powershell?: string;
+}
+
+export interface HostConfigResult {
+	/** The entry for this host, when the file exists and has one. */
+	entry?: HostFileConfig;
+	/** Set when the file exists but could not be parsed (activation continues without overrides). */
+	error?: string;
+	/** Path consulted (for status/debug output). */
+	path: string;
+}
+
+/** Locate the per-host config file path (exported for tests/status). */
+export function hostConfigPath(env: NodeJS.ProcessEnv): string {
+	const agentDir = env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
+	return join(agentDir, "pi-remote-exec.json");
+}
+
+/** Read <agent-dir>/pi-remote-exec.json and pull out this host's entry. Never throws. */
+export function loadHostConfig(host: string, env: NodeJS.ProcessEnv = process.env): HostConfigResult {
+	const path = hostConfigPath(env);
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf8");
+	} catch {
+		return { path }; // no file (or unreadable) → no overrides, silently
+	}
+	try {
+		const parsed = JSON.parse(raw);
+		const hosts = parsed?.hosts;
+		if (!hosts || typeof hosts !== "object" || Array.isArray(hosts)) {
+			return { path, error: "expected an object at \"hosts\"" };
+		}
+		const entry = (hosts as Record<string, unknown>)[host];
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+			return { path };
+		}
+		const out: HostFileConfig = {};
+		const e = entry as Record<string, unknown>;
+		if (typeof e.shell === "string") out.shell = e.shell;
+		if (typeof e.backend === "string") out.backend = e.backend;
+		if (typeof e.powershell === "string") out.powershell = e.powershell;
+		return { path, entry: out };
+	} catch (e) {
+		return { path, error: e instanceof Error ? e.message : String(e) };
+	}
+}
+
+/**
+ * Merge a host-file entry over env-derived options (file wins per-field; unset file fields keep
+ * the env value). `shell` mirrors the env semantics: "login" disables auto-detection, "auto"
+ * re-enables it (clearing any env-set shell), anything else names the shell explicitly.
+ */
+export function applyHostConfig(opts: RemoteExecOptions, entry?: HostFileConfig): RemoteExecOptions {
+	if (!entry) return opts;
+	const out: RemoteExecOptions = { ...opts };
+	if (entry.shell !== undefined) {
+		const raw = entry.shell.trim();
+		if (raw === "login") {
+			out.remoteShell = undefined;
+			out.autoShell = false;
+		} else if (raw === "" || raw === "auto") {
+			out.remoteShell = undefined;
+			out.autoShell = true;
+		} else {
+			out.remoteShell = raw;
+			out.autoShell = true;
+		}
+	}
+	if (entry.backend !== undefined) {
+		const b = entry.backend.trim();
+		out.backend = b === "posix" || b === "powershell" || b === "auto" ? b : undefined;
+	}
+	if (entry.powershell !== undefined) {
+		out.powershellPath = entry.powershell.trim() || undefined;
+	}
+	return out;
 }
