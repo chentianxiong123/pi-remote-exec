@@ -280,7 +280,7 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 **已知边界**
 
 - **Windows 远端孤儿进程**（OpenSSH-for-Windows 限制，未修）：连接断开/中止后，win11 的 sshd 不回收进程树（实测 `cmd→powershell→bash→find` 链在连接死后存活 35+ 分钟）。本端已做到极限（杀 ssh + 拆 master），远程树只有 Windows 侧能杀。缓解：中止后 `tasklist` 检查；根治等持久 helper。POSIX 远端无此问题（sshd 断连即杀）。
-- **`find` 的差异**：走 `FindOperations.glob` seam，不依赖远端 fd。与本地 fd 不同：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore），结果顺序为远端遍历顺序。
+- **`find` 的差异**：走 `FindOperations.glob` seam，不依赖远端 fd。与本地 fd 不同：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore），结果顺序为远端遍历顺序。POSIX 下无读权限的子目录会被跳过（同 fd 行为）；目录本身不存在/无权限分别报 ENOENT/EACCES。
 - **`grep` 需要 B 上有 `rg`**；缺失时报明确错误。
 - **`read` 未实现流式 `createReadStream`**（pi 自动退回 `readFile`，输出一致，仅少流式内存优化）；`detectImageMimeType` 仅对图片扩展名做远端嗅探。
 - **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）；`PI_SESSION_FILE` 在 pathMap 未覆盖时仍原样转发 A 路径；A 的 `mcp.json` 服务器默认留在 A（见[边界](#边界哪些在-b哪些在-a)）。
@@ -327,13 +327,18 @@ npm run smoke:ssh-config # ssh config 解析器单测（Host/Include/通配/大�
 npm run smoke:profile -- root@localhost 2222  # 远端 prompt 输入采集（AGENTS.md/skills）
 npm run smoke:mcp    # MCP 远端化：合并/规划规则 + SSH 集成（隧道、stdio 进程落 B）
 npm run smoke:file   # read/write/edit/ls/find/grep 端到端（走 pi 真实工具定义）
+npm run smoke:readonly -- redmi-phone        # 只读探测（不写目标）：能力/bash/read/ls/find
 npm run smoke:ext    # 扩展注册 + 无感元数据一致性 + 端到端执行
 npm run smoke:e2e -- root@localhost 2222   # 真实 pi 进程（--print + mock LLM）端到端
+bash test/musl-suite.sh 2222   # 起 alpine:3.20 容器 → 跑全量（有 bash + 无 bash 两轮）→ 删容器
 ```
+
+- **任意 SSH 目标都能跑**：`smoke:file` / `smoke:readonly` / `smoke:*` 第一个参数是 ssh 目标，第二个是端口（如 `node test/smoke-file-ops.ts redmi-phone`）。Android/Termux 没有 `/tmp` 时用 `PIREMOTE_TEST_REMOTE_DIR=$HOME/pire-smoke node test/smoke-file-ops.ts redmi-phone` 指定远端 scratch 目录；远端无 `rg` 时 grep 测试自动 skip 并计数。
+- **`test/musl-suite.sh`** 沉淀了 alpine 容器验收：自动拉镜像、装 openssh/bash/ripgrep、用 `docker exec -i` 注公钥、起 sshd、等就绪、跑全套（含卸掉 bash 的 ash 回退），最后删容器。
 
 `test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 7 个场景：① `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；⑦ MCP——B 的 `mcp.json` 服务器被注册且 `mcp__*` 工具调用真正落 B。断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
 
-**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装）✓；file 60（localhost POSIX/pwsh）、58（musl root 跳 EACCES 2 项）；config 69；ssh-config 20；profile 14；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器）。双后端 / musl 容器（有 bash、无 bash）全绿。
+**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装）✓；file 61（localhost POSIX/pwsh）、59（musl root 跳 EACCES 2 项）、51（Termux 无 rg 跳 grep）；readonly 22（localhost / musl / Termux）；config 69；ssh-config 20；profile 14；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器）。双后端 / musl 容器（有 bash、无 bash）/ Termux 全绿。
 
 ---
 

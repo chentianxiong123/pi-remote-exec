@@ -6,13 +6,16 @@
  * Usage: node test/smoke-file-ops.ts [ssh-target] [port]
  * Defaults to localhost. A throwaway container works too: `node test/smoke-file-ops.ts root@localhost 2222`.
  *
- * Uses a pathMap ("/pi-work" -> "<remote-tmp>/pi-work") to verify A-side paths are translated to B.
+ * Uses a pathMap ("/pi-work" -> "<remoteWork>") to verify A-side paths are translated to B.
+ * `PIREMOTE_TEST_REMOTE_DIR` overrides the remote scratch dir (default /tmp/pi-work) — needed on
+ * Android/Termux where /tmp does not exist (set it to e.g. $HOME/pire-smoke on the phone).
+ * The grep section is skipped when the remote has no ripgrep.
  */
 // Import .ts sources directly: Node's type stripping does not rewrite `.js` specifiers (pi's loader does).
 // Set pi's managed-tool dir to an empty temp dir BEFORE importing pi modules: pi's tools-manager
 // computes TOOLS_DIR at module load, and the local grep parity check must resolve rg from PATH
 // (the user's ~/.pi/agent/bin/rg on some machines lacks the executable bit).
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -56,8 +59,9 @@ const sshArgs = [
 	...(port ? ["-p", port] : []),
 ];
 
-// Map the A-side working directory /pi-work to a scratch dir on B (inside the container's tmpfs).
-const remoteWork = "/tmp/pi-work";
+// Map the A-side working directory /pi-work to a scratch dir on B (inside the container's tmpfs
+// by default; override for environments without /tmp, e.g. Termux: $HOME/pire-smoke).
+const remoteWork = process.env.PIREMOTE_TEST_REMOTE_DIR?.trim() || "/tmp/pi-work";
 const config: RemoteExecConfig = {
 	host,
 	sshArgs,
@@ -75,8 +79,6 @@ const editTool = createEditToolDefinition("/pi-work", { operations: createRemote
 const lsTool = createLsToolDefinition("/pi-work", { operations: createRemoteLsOperations(config) });
 const findTool = createFindToolDefinition("/pi-work", { operations: createRemoteFindOperations(config) });
 const remoteGrep = createRemoteGrepDefinition(config, "/pi-work");
-// Local grep for parity comparison against the same tree (ctx cwd is the real local path).
-const localGrep = createGrepToolDefinition("/tmp/pi-work");
 const bashOps = createRemoteBashOperations(config);
 
 let passed = 0;
@@ -239,6 +241,9 @@ async function main() {
 	const f7 = await findTool.execute("f7", { pattern: "*", path: "nope-dir" }, undefined, undefined, ctx).catch((e) => e);
 	expect(String(f7).includes("Path not found"), "find missing path errors", String(f7));
 
+	if (!caps.hasRg) {
+		console.log(`\n=== grep ===\n  SKIP  remote has no rg — skipping remote grep checks`);
+	} else {
 	console.log(`\n=== grep (remote execute override, rg on remote) ===`);
 	await bashOps.exec(
 		"printf 'needle one\\nfoo\\nneedle two\\n' > src/a.ts && " +
@@ -248,6 +253,17 @@ async function main() {
 		"/pi-work",
 		{ onData: () => {} },
 	);
+	// Self-contained local fixture of the same tree for the parity comparison (must not depend on
+	// leftover files on A — A != B on containers/phones).
+	const localFixture = mkdtempSync(join(tmpdir(), "pire-grep-fix-"));
+	mkdirSync(join(localFixture, "src/nested"), { recursive: true });
+	mkdirSync(join(localFixture, "docs"), { recursive: true });
+	mkdirSync(join(localFixture, "node_modules/pkg"), { recursive: true });
+	writeFileSync(join(localFixture, "src/a.ts"), "needle one\nfoo\nneedle two\n");
+	writeFileSync(join(localFixture, "src/nested/b.ts"), "needle three\nNEEDLE upper\n");
+	writeFileSync(join(localFixture, "docs/readme.md"), "needle md\n");
+	writeFileSync(join(localFixture, "node_modules/pkg/index.js"), "needle ignored\n");
+	const localGrep = createGrepToolDefinition(localFixture);
 	const grepQueries: Array<{ p: any; r: any; args: any }> = [
 		{ args: { pattern: "needle" }, p: remoteGrep, r: localGrep },
 		{ args: { pattern: "needle", literal: true }, p: remoteGrep, r: localGrep },
@@ -267,7 +283,7 @@ async function main() {
 			.join("\n");
 	for (const { args, p, r } of grepQueries) {
 		const remoteRes = await p.execute("g", args, undefined, undefined, ctx);
-		const localRes = await r.execute("g", args, undefined, undefined, { cwd: "/tmp/pi-work" } as any);
+		const localRes = await r.execute("g", args, undefined, undefined, { cwd: localFixture } as any);
 		const remoteText = textOf(remoteRes);
 		const localText = textOf(localRes);
 		// ripgrep's parallel traversal order is nondeterministic, so compare as sorted lines.
@@ -291,6 +307,8 @@ async function main() {
 		(e) => e,
 	);
 	expect(String(grepMissing).includes("Path not found"), "grep missing path errors", String(grepMissing));
+	rmSync(localFixture, { recursive: true, force: true });
+	}
 
 	console.log(`\n=== glob matcher unit checks ===`);
 	expect(matchGlob("*.ts", "a/b/c.ts") === true, "basename match for pattern without /");
@@ -396,7 +414,7 @@ async function main() {
 	}
 	expect(missingMsg.includes("ENOENT"), "missing file throws ENOENT with code", missingMsg);
 	expect(
-		missingMsg.includes("'/tmp/pi-work/does-not-exist.txt'") && !missingMsg.includes("'/pi-work/does-not-exist.txt'"),
+		missingMsg.includes(`'${remoteWork}/does-not-exist.txt'`) && !missingMsg.includes("'/pi-work/does-not-exist.txt'"),
 		"ENOENT message shows the B-side mapped path, not A's path",
 		missingMsg,
 	);
@@ -425,6 +443,10 @@ async function main() {
 		readdirMissingCode = (err as NodeJS.ErrnoException).code;
 	}
 	expect(readdirMissingCode === "ENOENT", "readdir missing dir reports ENOENT code", String(readdirMissingCode));
+
+	// Leave the remote scratch dir as we found it (no leftover files on a real machine/phone).
+	const cleanup = await runRemote(config, `rm -rf ${quote(remoteWork)}`, { timeout: 30 });
+	expect(cleanup.exitCode === 0, "cleanup: remote scratch dir removed", `${cleanup.exitCode} ${cleanup.stderr.toString()}`);
 
 	console.log(`\nALL FILE-OP SMOKE TESTS PASSED (${passed} checks)`);
 }

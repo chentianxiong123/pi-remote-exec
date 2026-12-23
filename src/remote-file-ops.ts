@@ -503,8 +503,12 @@ async function remoteListEntries(config: RemoteExecConfig, absolutePath: string)
 	// Portable POSIX: cd into the dir and print every descendant (including '.' first, which we skip).
 	const script = [
 		`p=${quote(remotePath)}`,
-		`cd "$p" 2>/dev/null || { printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; }`,
-		`find . -print`,
+		`if [ ! -e "$p" ]; then printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; fi`,
+		`if [ ! -d "$p" ]; then printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; fi`,
+		`if [ ! -r "$p" ] || [ ! -x "$p" ]; then printf 'PI_REMOTE_ERR:EACCES\\n' >&2; exit 1; fi`,
+		`cd "$p" || { printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; }`,
+		// Unreadable subdirectories make find exit 1 while still listing the rest; like fd, skip them.
+		`find . -print 2>/dev/null || true`,
 	].join("\n");
 	const result = await runRemote(config, script, { timeout: LIST_TIMEOUT });
 	throwIfFailed(result, "glob", remotePath);

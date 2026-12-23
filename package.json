@@ -25,6 +25,7 @@
     "smoke:profile": "node test/smoke-profile.ts",
     "smoke:mcp": "node test/smoke-mcp.ts",
     "smoke:file": "node test/smoke-file-ops.ts",
+    "smoke:readonly": "node test/smoke-readonly.ts",
     "smoke:ext": "node test/smoke-extension.ts",
     "smoke:e2e": "node test/integration-pi-e2e.ts",
     "load": "pi -e ./src/index.ts"
