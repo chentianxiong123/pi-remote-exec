@@ -173,6 +173,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 - 能力探测在首次调用时跑一次并缓存：`uname -s` / `$SHELL` / `command -v bash` / `command -v rg`；Windows 侧走 PowerShell 标记探针。
 - 手动覆盖：全局 env（`PI_REMOTE_EXEC_SHELL` / `_BACKEND` / `_POWERSHELL`）或按机器的档案字段。
 - **为什么 Windows 命令面要 Git Bash**：bash 工具的输入是 bash 语言，只有 POSIX shell 能解释；PowerShell 不能执行 bash 语法（不翻译、不伪造）。这跟 pi 自己在 Windows 上的做法一致（pi 的默认 `bash` 工具在 Windows 上同样解析到 Git Bash）。要 PowerShell 语义的话，可在 bash 里嵌套 `powershell -Command …`，或看 [TODO](#已知边界与-todo)（独立 `powershell` 工具，暂不做）。
+- **跨平台（A 侧 = pi 所在机器）**：A 侧是纯 Node（`spawn("ssh", args)` 数组、无本地 shell、`os.tmpdir()`）——Linux / macOS / WSL 已验证；**Windows A** 的唯一硬阻塞是 ControlMaster（Win32 OpenSSH 不支持 mux），方案见 TODO。B 侧与 A 平台无关（能力探测）。
 
 ---
 
@@ -288,6 +289,13 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 
 **TODO（暂不做 / 小项）**
 
+- [ ] **A 侧 Windows 支持（方案已定，待做）**：让 pi 跑在 Windows 上连任意 B 也能用，且不破坏现有 Linux/macOS A。
+  - `controlMasterSocket()`：`process.platform === "win32"` 时默认返回 `null`（禁用 mux；Win32 OpenSSH 不支持 ControlMaster）；用户 `sshArgs` 显式给了 ControlMaster 时仍尊重用户参数；`closeControlMaster` 已是 sock=null 即 no-op。加注入 platform 参数的单测（不依赖真 Windows 即可测）。
+  - ssh 可执行：Windows 10+ 自带 `C:\Windows\System32\OpenSSH\ssh.exe`（在 PATH 上）+ Node `spawn("ssh", …)` 可用；必要时加 `PI_REMOTE_EXEC_SSH_BIN` 覆盖。
+  - 路径：`mapPath` 已支持 `C:\...` 与分隔符归一；补单测：A=Windows `C:\proj` → B Linux `/home/x/proj`（cwd 映射同路径）。
+  - 需真机验证的风险点：多行/含引号/中文的远端脚本作为单个 argv 经 Node→CreateProcess→ssh.exe 是否原样直达 B（备选：base64 单行传 / stdin）；pi 在 Windows 上的 win32 路径解析 + 错误信息显示 B 侧路径；`remote-mcp` 的 ssh 包装与 `-L` 隧道在 Windows A。
+  - 测试矩阵扩为 A×B：Windows A → Linux（容器/WSL）与 → Windows（双后端）；测试脚本的本地 fixture/临时路径用 `os.tmpdir()`/`join`。
+  - 验收：Windows A 上跑 `smoke:readonly` + 一组 write/read/bash 冒烟，全程不出现 ControlMaster 报错。
 - [ ] **远端 `powershell` 工具**（可选，暂不做）：若要让 Windows 目标也有原生 PowerShell 语义，需照 pi 源码单独出一层——`createPowerShellToolDefinition` + 远端 `PowerShellOperations`（`PS>` 提示符、snippet/guidelines、`getPowerShellConfig()` 的 pwsh 优先解析、UTF-8 输出前缀、PS 5.1 退出码后缀）。属于**新工具**（改工具表/提示词），非当前「无感=与 A 上 pi 内置一致」口径；当前 Windows 用嵌套 `powershell -Command` 即可。
 - [ ] **Git Bash 探测补 `git var GIT_SHELL_PATH`**（覆盖非标准盘符安装）。
 - [ ] **adb transport**（未来）：不是 OS 类型而是另一种传输层；若做，需补 `head -c` 能力位（旧 Android toolbox 只支持 `-n`，图像嗅探需 `dd` 兼容）。
