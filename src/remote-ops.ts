@@ -119,10 +119,14 @@ export function mapPath(path: string, pathMap: RemoteExecConfig["pathMap"]): str
 		if (!path.startsWith(fromNorm)) continue;
 		const sep = path[fromNorm.length];
 		if (path.length !== fromNorm.length && sep !== "/" && sep !== "\\") continue;
+		const rest = path.slice(fromNorm.length);
+		// The model wrote an absolute Windows/B path (e.g. "C:/work/x"); pi's path resolver on A
+		// (POSIX) treated it as relative and produced "<sessionCwd>/C:/work/x". Unwrap it so the
+		// tool acts on the path the model meant, and errors show it (not a doubled fake path).
+		if (/^[\\/][A-Za-z]:[\\/]/.test(rest)) return rest.slice(1).replace(/\\/g, "/");
 		const toNorm = to.replace(/[\\/]+$/, "");
 		const outSep = toNorm.includes("\\") ? "\\" : "/";
-		const rest = path.slice(fromNorm.length).replace(/[\\/]+/g, outSep);
-		return toNorm + rest;
+		return toNorm + rest.replace(/[\\/]+/g, outSep);
 	}
 	return path;
 }
@@ -471,8 +475,22 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 						`Set-Location -LiteralPath ${psQuote(mappedCwd)}`,
 					);
 				}
-				// Native-command exit codes do not propagate implicitly through PowerShell — make it explicit.
-				psLines.push(`& ${psQuote(remoteShell)} -c ${psQuote(command)}`, `exit $LASTEXITCODE`);
+				// Pass the command to the shell as a UTF-8 temp file, NOT as `-c '<command>'`: Windows
+				// PowerShell 5.1 (the default `powershell`) does not escape embedded double quotes when it
+				// rebuilds a native process command line, so commands containing `"` / `$(...)` reach bash
+				// mangled or truncated (real-machine finding: `echo "double quote test"; ...` printed only
+				// part and swallowed the rest; single quotes masked it). A temp file is byte-exact and
+				// immune to any shell / Windows / PowerShell quoting rule.
+				psLines.push(
+					`$__pireTmp = [IO.Path]::GetTempFileName()`,
+					`[IO.File]::WriteAllText($__pireTmp, ${psQuote(command)}, (New-Object System.Text.UTF8Encoding($false)))`,
+					// Backslashes are awkward in MSYS argv; a forward-slash Windows path is accepted by both.
+					`$__pireScript = $__pireTmp.Replace('\\', '/')`,
+					`& ${psQuote(remoteShell)} $__pireScript`,
+					`$__pireEc = $LASTEXITCODE`,
+					`Remove-Item -LiteralPath $__pireTmp -Force -ErrorAction SilentlyContinue`,
+					`exit $__pireEc`,
+				);
 				const launcher = config.powershellPath ?? "powershell";
 				remoteScript = `${launcher} -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(psLines.join("\n"), "utf16le").toString("base64")}`;
 			} else {

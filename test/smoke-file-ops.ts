@@ -105,6 +105,12 @@ async function main() {
 	expect(mapPath("/work/a/b.txt", [["/work", "C:\\work"]]) === "C:\\work\\a\\b.txt", "posix->windows map normalizes separators", mapPath("/work/a/b.txt", [["/work", "C:\\work"]]));
 	expect(mapPath("/other/a.txt", [["/pi-work", "/tmp/pi-work"]]) === "/other/a.txt", "unmatched path passes through");
 	expect(mapPath("/pi-work-extra/a", [["/pi-work", "/tmp/pi-work"]]) === "/pi-work-extra/a", "prefix must match at separator boundary");
+	// Model gave an absolute Windows path; pi on A (POSIX) resolved it against the session cwd.
+	expect(
+		mapPath("/pi-work/C:/Users/a1/pire-work/x.txt", [["/pi-work", "C:/Users/a1/pire-work"]]) === "C:/Users/a1/pire-work/x.txt",
+		"mangled absolute Windows path is unwrapped (not doubled)",
+		mapPath("/pi-work/C:/Users/a1/pire-work/x.txt", [["/pi-work", "C:/Users/a1/pire-work"]]),
+	);
 
 	console.log(`\n=== capability probe ===`);
 	const caps = await probeCapabilities(config);
@@ -389,6 +395,11 @@ async function main() {
 		missingMsg = err instanceof Error ? err.message : String(err);
 	}
 	expect(missingMsg.includes("ENOENT"), "missing file throws ENOENT with code", missingMsg);
+	expect(
+		missingMsg.includes("'/tmp/pi-work/does-not-exist.txt'") && !missingMsg.includes("'/pi-work/does-not-exist.txt'"),
+		"ENOENT message shows the B-side mapped path, not A's path",
+		missingMsg,
+	);
 
 	let editMissingMsg = "";
 	try {
@@ -398,6 +409,11 @@ async function main() {
 		editMissingMsg = err instanceof Error ? err.message : String(err);
 	}
 	expect(editMissingMsg.includes("ENOENT"), "edit missing file reports ENOENT", editMissingMsg);
+	expect(
+		editMissingMsg.includes("nope-edit.txt") && !editMissingMsg.includes("/pi-work/"),
+		"edit ENOENT message uses the model-facing path, no A-side path leak",
+		editMissingMsg,
+	);
 
 	console.log(`\nALL FILE-OP SMOKE TESTS PASSED (${passed} checks)`);
 }

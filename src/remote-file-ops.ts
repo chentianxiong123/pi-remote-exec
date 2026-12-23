@@ -97,13 +97,14 @@ function posixWriteScript(remotePath: string): string {
 async function posixAccess(config: RemoteExecConfig, absolutePath: string, needWrite: boolean): Promise<void> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
 	const result = await runRemote(config, posixAccessScript(remotePath, needWrite), { timeout: FILE_OP_TIMEOUT });
-	throwIfFailed(result, "access", absolutePath);
+	// Report the B-side (mapped) path — never leak A's path layout in tool errors.
+	throwIfFailed(result, "access", remotePath);
 }
 
 async function posixReadFile(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
 	const result = await runRemote(config, posixReadScript(remotePath), { timeout: FILE_OP_TIMEOUT });
-	throwIfFailed(result, "open", absolutePath);
+	throwIfFailed(result, "open", remotePath);
 	return result.stdout;
 }
 
@@ -113,7 +114,7 @@ async function posixWriteFile(config: RemoteExecConfig, absolutePath: string, co
 		stdin: Buffer.from(content, "utf8"),
 		timeout: FILE_OP_TIMEOUT,
 	});
-	throwIfFailed(result, "open", absolutePath);
+	throwIfFailed(result, "open", remotePath);
 	return;
 }
 
@@ -166,13 +167,13 @@ function psWriteScript(remotePath: string): string {
 async function psAccess(config: RemoteExecConfig, absolutePath: string, needWrite: boolean): Promise<void> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
 	const result = await runPowerShell(config, psAccessScript(remotePath, needWrite), { timeout: FILE_OP_TIMEOUT });
-	throwIfFailed(result, "access", absolutePath);
+	throwIfFailed(result, "access", remotePath);
 }
 
 async function psReadFile(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
 	const result = await runPowerShell(config, psReadScript(remotePath), { timeout: FILE_OP_TIMEOUT });
-	throwIfFailed(result, "open", absolutePath);
+	throwIfFailed(result, "open", remotePath);
 	return Buffer.from(result.stdout.toString("ascii").trim(), "base64");
 }
 
@@ -182,7 +183,7 @@ async function psWriteFile(config: RemoteExecConfig, absolutePath: string, conte
 		stdin: Buffer.from(content, "utf8").toString("base64"),
 		timeout: FILE_OP_TIMEOUT,
 	});
-	throwIfFailed(result, "open", absolutePath);
+	throwIfFailed(result, "open", remotePath);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -226,7 +227,7 @@ async function posixSniffHead(config: RemoteExecConfig, absolutePath: string): P
 		].join("\n"),
 		{ timeout: FILE_OP_TIMEOUT },
 	);
-	throwIfFailed(result, "open", absolutePath);
+	throwIfFailed(result, "open", remotePath);
 	return result.stdout;
 }
 
@@ -249,7 +250,7 @@ async function psSniffHead(config: RemoteExecConfig, absolutePath: string): Prom
 		`} catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
 	].join("\n");
 	const result = await runPowerShell(config, script, { timeout: FILE_OP_TIMEOUT });
-	throwIfFailed(result, "open", absolutePath);
+	throwIfFailed(result, "open", remotePath);
 	return Buffer.from(result.stdout.toString("ascii").trim(), "base64");
 }
 
@@ -298,7 +299,7 @@ export function createRemoteWriteOperations(config: RemoteExecConfig): WriteOper
 						{ timeout: FILE_OP_TIMEOUT },
 					)
 				: await runRemote(config, `mkdir -p ${quote(remoteDir)}`, { timeout: FILE_OP_TIMEOUT });
-			throwIfFailed(result, "mkdir", dir);
+			throwIfFailed(result, "mkdir", remoteDir);
 		},
 		writeFile: async (absolutePath, content) => {
 			if (await isPs(config)) return psWriteFile(config, absolutePath, content);
@@ -342,7 +343,7 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 			].join("\n"),
 			{ timeout: FILE_OP_TIMEOUT },
 		);
-		throwIfFailed(result, "stat", absolutePath);
+		throwIfFailed(result, "stat", remotePath);
 		return result.stdout.toString("utf8").trim() === "dir";
 	};
 
@@ -358,7 +359,7 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 			].join("\n"),
 			{ timeout: FILE_OP_TIMEOUT },
 		);
-		throwIfFailed(result, "stat", absolutePath);
+		throwIfFailed(result, "stat", remotePath);
 		return result.stdout.toString("utf8").trim() === "dir";
 	};
 
@@ -371,13 +372,13 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 					[`$ErrorActionPreference = 'Stop'`, `if (Test-Path -LiteralPath ${psQuote(remotePath)}) { [Console]::Out.Write('YES') } else { [Console]::Out.Write('NO') }`].join("\n"),
 					{ timeout: FILE_OP_TIMEOUT },
 				);
-				throwIfFailed(result, "exists", absolutePath);
+				throwIfFailed(result, "exists", remotePath);
 				return result.stdout.toString("utf8").trim() === "YES";
 			}
 			const result = await runRemote(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
 			if (result.exitCode === 0) return true;
 			if (result.exitCode === 1) return false;
-			throwIfFailed(result, "exists", absolutePath);
+			throwIfFailed(result, "exists", remotePath);
 			return false;
 		},
 		stat: async (absolutePath) => {
@@ -413,12 +414,12 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 					].join("\n"),
 					{ timeout: FILE_OP_TIMEOUT },
 				);
-				throwIfFailed(result, "readdir", absolutePath);
+				throwIfFailed(result, "readdir", remotePath);
 				raw = result.stdout.toString("utf8");
 			} else {
 				// -1 one per line, -A includes dotfiles (except . and ..), -p appends '/' to directories.
 				const result = await runRemote(config, `ls -1Ap ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
-				throwIfFailed(result, "readdir", absolutePath);
+				throwIfFailed(result, "readdir", remotePath);
 				raw = result.stdout.toString("utf8");
 			}
 
@@ -449,13 +450,13 @@ async function remoteExists(config: RemoteExecConfig, absolutePath: string): Pro
 			[`$ErrorActionPreference = 'Stop'`, `if (Test-Path -LiteralPath ${psQuote(remotePath)}) { [Console]::Out.Write('YES') } else { [Console]::Out.Write('NO') }`].join("\n"),
 			{ timeout: FILE_OP_TIMEOUT },
 		);
-		throwIfFailed(result, "exists", absolutePath);
+		throwIfFailed(result, "exists", remotePath);
 		return result.stdout.toString("utf8").trim() === "YES";
 	}
 	const result = await runRemote(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
 	if (result.exitCode === 0) return true;
 	if (result.exitCode === 1) return false;
-	throwIfFailed(result, "exists", absolutePath);
+	throwIfFailed(result, "exists", remotePath);
 	return false;
 }
 
@@ -479,7 +480,7 @@ async function remoteListEntries(config: RemoteExecConfig, absolutePath: string)
 			`}`,
 		].join("\n");
 		const result = await runPowerShell(config, script, { timeout: LIST_TIMEOUT });
-		throwIfFailed(result, "glob", absolutePath);
+		throwIfFailed(result, "glob", remotePath);
 		for (const line of result.stdout.toString("utf8").split("\n")) {
 			const trimmed = line.replace(/\r$/, "");
 			if (trimmed) entries.push(trimmed);
@@ -494,7 +495,7 @@ async function remoteListEntries(config: RemoteExecConfig, absolutePath: string)
 		`find . -print`,
 	].join("\n");
 	const result = await runRemote(config, script, { timeout: LIST_TIMEOUT });
-	throwIfFailed(result, "glob", absolutePath);
+	throwIfFailed(result, "glob", remotePath);
 	for (const line of result.stdout.toString("utf8").split("\n")) {
 		if (!line || line === ".") continue;
 		entries.push(line.startsWith("./") ? line.slice(2) : line);

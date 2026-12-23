@@ -178,6 +178,32 @@ async function main() {
 			"PS-wrapped shell output is clean (no CLIXML progress noise)",
 			JSON.stringify(wrappedOut),
 		);
+
+		// Regression: commands with double quotes / $() / semicolons / unicode / multiline must
+		// reach bash verbatim. Windows PowerShell 5.1 mangles embedded double quotes when building a
+		// native argv (real-machine finding: `echo "double quote test"; ...` swallowed the rest),
+		// so the wrapper passes the command via a UTF-8 temp file instead of `-c '<command>'`.
+		let quoteOut = "";
+		const tricky = [
+			`echo "double quote test"; echo "after-semicolon"`,
+			`echo "sub=$(echo inner)"`,
+			`printf '%s' "a  b"`,
+			`echo "unicode 中文 🚀"`,
+			`for i in 1 2; do echo "loop-$i"; done`,
+		].join("\n");
+		const quoteRes = await wrapped.exec(tricky, undefined, { onData: (d: string) => (quoteOut += d) });
+		expect(quoteRes.exitCode === 0, "PS-wrapped quotes command exits 0", `${quoteRes.exitCode} ${quoteOut}`);
+		expect(
+			quoteOut.includes("double quote test") &&
+				quoteOut.includes("after-semicolon") &&
+				quoteOut.includes("sub=inner") &&
+				quoteOut.includes("a  b") &&
+				quoteOut.includes("unicode 中文 🚀") &&
+				quoteOut.includes("loop-1") &&
+				quoteOut.includes("loop-2"),
+			"PS-wrapped shell preserves double quotes, $(), semicolons, unicode, multiline",
+			JSON.stringify(quoteOut),
+		);
 	}
 
 	process.stdout.write("\nALL SMOKE TESTS PASSED\n");
