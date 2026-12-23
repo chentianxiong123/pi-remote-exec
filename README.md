@@ -309,6 +309,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [ ] **M3** 持久 helper 协议（可选长线）；WSL 发行版场景待验收（当前 B 机 WSL 无发行版）
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
 - [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）
+- [x] **实测漏马脚修复 + musl 全量回归**：Windows PowerShell 5.1 原生 argv 不转义内嵌双引号 → 命令改走 UTF-8 临时文件执行（`& bash <tmp>`，免疫引号/`$()`）；文件工具报错显示映射后的 B 侧路径（不泄 A 路径）；`mapPath` 解包模型写的 `C:/…` 绝对路径被 POSIX 解析成 `<cwd>/C:/…` 的双重拼接。alpine:3.20 容器（root@localhost:2222）回归：file 57（有/无 bash 均绿）、remote-ops ✓、profile 14 ✓、mcp 33+1skip、ext 102 ✓、e2e 48 ✓
 - [ ] 真机 B 验收：物理第二台机器（当前用容器/本机 sshd 代 B）
 
 ## 开发
