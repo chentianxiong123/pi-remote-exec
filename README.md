@@ -256,6 +256,9 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 
 ## 已知边界（pi 自身 seam 的限制）
 
+- **中止/超时在 ControlMaster 下曾「假死」**（真机 Win11 发现，已修）：杀掉 ssh 客户端后，fork 出的 mux 常驻进程会继续持有 stdio 管道与远程通道直到远程命令自然结束——`close` 事件因此挂起几分钟，表现为「按 Esc 中止不了回合」。修复：强制终止（abort/timeout）改在 `exit` 事件收敛（不等管道 EOF），并顺手 `ssh -O exit` 拆掉 mux master。回归断言：abort 必须 <2.5s 返回（旧测试不计时，bug 潜伏了很久）。
+- **Windows 远端孤儿进程**（OpenSSH-for-Windows 限制，未修）：连接断开/中止后，win11 的 sshd **不回收进程树**（实测 cmd→powershell→bash→find 链在连接死后存活 35+ 分钟）。本端已做到极限（杀 ssh + 拆 master），但远程树只有 Windows 侧能杀。缓解：中止后在 B 上 `tasklist` 检查；根治等 M3 持久 helper（远程侧原生管进程树）。POSIX 远端无此问题（sshd 断连即杀）。
+
 - **`find` 已远端化**（走 `FindOperations.glob` seam）：不依赖远端 fd。与本地 fd 的行为差异：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore `**/node_modules/**`、`**/.git/**`），结果顺序为远端遍历顺序（工具输出不再排序）。
 - **Windows 原生远端**：数据面已**真机验收**（Windows 11 24H2 / build 26100，OpenSSH for Windows，默认 shell cmd.exe，GBK 代码页，PowerShell 5.1 + pwsh 7.6.7）：能力探测自动选 PowerShell 后端；write/read 字节精确（中文+emoji，base64 传输免疫代码页）、edit、ls、find、pathMap（Linux 路径→盘符）、ENOENT/EISDIR 错误保真全部通过。验收中修复两个真机独有 bug（PowerShell `WriteLine` 的 CRLF 污染 readdir 条目名；.NET `DirectoryNotFoundException` 误报 EACCES 而非 ENOENT）。**命令面 `bash`（Git Bash 已真机验收）**：设 `PI_REMOTE_EXEC_SHELL` 指向 POSIX shell（如 `C:\Program Files\Git\bin\bash.exe`）即启用——命令经 PowerShell `-EncodedCommand`（base64 UTF-16LE）包装，cmd.exe 登录 shell 完全不碰我们的语法，PS 单引号把命令原样递给 bash；退出码显式传播（`exit $LASTEXITCODE`，PS 原生命令退出码默认不传播）；`$ProgressPreference=SilentlyContinue` 压掉 5.1 的 CLIXML 进度噪声。实测：bash 5.3（MINGW64）语义全过（多行 for 循环/单引号/中文+emoji/stderr 流/exit 42/cwd 不存在→126）。B 无任何 POSIX shell 时抛清晰指引错误（不让 cmd.exe 吐乱码）；或按平台配对（Windows 脑→pi 的 `powershell` 工具）。数据面 shell 可选：默认 `powershell`（5.1，零部署），`PI_REMOTE_EXEC_POWERSHELL=pwsh` 切 PowerShell 7（真机 7.6.7 验收过）。
 
@@ -275,6 +278,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **MCP 远端化**：SSH 取 B 的 mcp.json（用户级+项目级按 pi 规则合并）→ 官方 `pi.registerMcpServer()`；stdio 经 ssh 包装进程落 B，loopback http 自动 `ssh -L` 隧道，A 同名优先跳过；`smoke:mcp` 37 项 + e2e 场景 7（真实 pi 调用落 B）POSIX/PowerShell/musl 容器全绿
 - [x] **真机 Windows 验收（数据面）**：Windows 11 24H2 真机（192.168.31.12，cmd.exe 默认 shell + GBK 代码页 + PS 5.1/pwsh 7.6.7，无 bash/rg/fd）——能力探测自动选 PowerShell 后端；write/read 字节精确（含中文+emoji）、edit、ls、find、pathMap、ENOENT 全过；修复两个真机独有 bug（readdir CRLF 污染、DirectoryNotFoundException 误报 EACCES）；新增命令面护栏（无 POSIX shell 时抛指引错误而非 cmd 乱码）；回归：smoke:file 56 项双后端 + 54 项 musl + e2e 47 项全绿
 - [x] **真机 Windows 命令面（Git Bash，零配置）**：探测自动发现 Git Bash（标准安装路径 + PATH，排除 WSL 启动器）→ 命令经 PowerShell `-EncodedCommand` 包装落 Git Bash（cmd 登录 shell 不碰语法）；退出码显式传播 + CLIXML 噪声抑制；真机实测 bash 5.3 语义（多行循环/引号/中文/stderr/exit code/cwd 错误/零配置）全过；顺带修复 Windows 上 rg 探测恒 false 的 bug（PS 双引号 `\n` 是字面反斜杠 n，改 `[char]10`）；localhost 可复现同路径（PS 后端 + remoteShell=bash，smoke 加 2 项断言）
+- [x] **中止/超时修复（真机 Win11 用户报告「Esc 中止不了」）**：强制终止改在 `exit` 收敛 + `ssh -O exit` 拆 mux master；实测 abort 30.7s→2.0s；smoke 加 <2.5s 计时断言；顺带清掉了用户会话遗留的 win11 孤儿进程（find / 跑了 35+ 分钟）
 - [x] **Per-host 配置文件（扩展专属目录）**：`~/.pi/pi-remote-exec/config.json`（`hosts.<host>.{shell,backend,powershell}`，`PI_REMOTE_EXEC_HOME` 可覆盖）——按机器覆盖（如 Windows 多 bash 并存时指定用哪个），优先级 文件>env>自动；不往 `~/.pi/agent/` 撒文件（pi 官方无扩展数据目录约定，自建专属目录）；`/remote-exec status` 与激活报告显示 shell 来源 `(host-config)/(env)/auto` + 配置路径；smoke-config 新增 12 项单测 + win11 真机双向证明（配置→不存在路径命中该路径、配置→Git Bash 正常）
 - [ ] **M3** 持久 helper 协议（可选长线）；WSL 发行版场景待验收（当前 B 机 WSL 无发行版）
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）

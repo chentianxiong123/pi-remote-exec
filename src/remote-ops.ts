@@ -499,17 +499,37 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 				let timedOut = false;
 				let abortRequested = false;
 
+				// Forced termination (abort/timeout) settles on the child's 'exit', NOT on 'close':
+				// with ControlMaster, killing the ssh client does not release the stdio pipes — a
+				// forked mux persistence process can hold them (and the remote channel) until the
+				// remote command finishes naturally, so 'close' can hang for minutes (real-machine
+				// Win11 finding: pressing Esc looked dead because the aborted call still waited out
+				// the remote command). The output is abandoned on forced termination anyway, so
+				// waiting for stream EOF buys nothing.
+				const settleForced = () => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					// Tear the multiplexing master down too, so the remote command chain doesn't
+					// outlive this call (Windows sshd otherwise accumulates orphaned process trees).
+					void closeControlMaster(config);
+					if (abortRequested) reject(new Error("aborted"));
+					else if (timedOut) reject(new Error(`timeout:${timeout}`));
+				};
+
 				const timer =
 					timeout !== undefined
 						? setTimeout(() => {
 								timedOut = true;
 								child.kill("SIGKILL");
+								settleForced();
 							}, timeout * 1000)
 						: undefined;
 
 				const onAbort = () => {
 					abortRequested = true;
 					child.kill("SIGKILL");
+					settleForced();
 				};
 				if (signal) {
 					if (signal.aborted) onAbort();
@@ -531,15 +551,21 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 					reject(new Error(`ssh spawn failed: ${err.message}`));
 				});
 
+				// 'exit' fires as soon as the killed ssh process is reaped — without waiting for the
+				// stdio streams to EOF (see settleForced). Forced terminations settle here.
+				child.on("exit", () => {
+					if (abortRequested || timedOut) settleForced();
+				});
+
 				child.on("close", (code, sig) => {
 					if (settled) return;
+					if (abortRequested || timedOut) {
+						settleForced(); // rare race: forced flags set between 'exit' and 'close'
+						return;
+					}
 					settled = true;
 					cleanup();
-					if (abortRequested) {
-						reject(new Error("aborted"));
-					} else if (timedOut) {
-						reject(new Error(`timeout:${timeout}`));
-					} else if (code === null) {
+					if (code === null) {
 						const n = signalToNumber(sig);
 						resolve({ exitCode: n !== undefined ? 128 + n : null });
 					} else {

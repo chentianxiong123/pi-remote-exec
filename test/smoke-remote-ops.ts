@@ -74,7 +74,11 @@ async function main() {
 		process.stdout.write(`(timeout correctly threw: ${msg})\n`);
 	}
 
-	// 5. abort signal throws `aborted`
+	// 5. abort signal throws `aborted` — and quickly. With ControlMaster, killing the ssh client can
+	// leave the stdio pipes held by the mux persistence process, so 'close'-based settling hung until
+	// the remote command finished naturally (real-machine Win11 finding: Esc looked dead). Forced
+	// termination must settle on 'exit'. The old test didn't measure, so the hang went unnoticed.
+	const abortT0 = Date.now();
 	try {
 		const ac = new AbortController();
 		const p = ops.exec("sleep 5", "/", { onData: () => {}, signal: ac.signal });
@@ -84,7 +88,11 @@ async function main() {
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
 		if (msg !== "aborted") throw new Error(`expected aborted, got: ${msg}`);
-		process.stdout.write("\n=== abort ===\n(abort correctly threw: aborted)\n");
+		const elapsedMs = Date.now() - abortT0;
+		if (elapsedMs > 2500) {
+			throw new Error(`abort took ${elapsedMs}ms — forced termination must settle on 'exit', not 'close'`);
+		}
+		process.stdout.write(`\n=== abort ===\n(abort correctly threw: aborted, in ${elapsedMs}ms)\n`);
 	}
 
 	// 5b. env forwarding policy: pi session vars only (+ explicit PI_REMOTE_EXEC_ENV); never A's env
