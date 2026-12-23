@@ -76,6 +76,17 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 - 效果（真实 pi 端到端断言）：prompt 里 `<cwd>` = 映射后的 B 路径、`<project_context path="B/...">` 是 B 的 AGENTS.md、`<skills>` 是 B 的 skill 且 location 是 B 路径、A 的 skills/全局 AGENTS.md 不出现；工具仍落到 B。
 - 双后端支持：POSIX（base64 行协议）与 PowerShell（同一行协议）。
 
+### MCP 远端化（MCP 服务器也跑在 B 上）
+
+激活时通过 SSH 把 B 的 MCP 配置取回并用官方 `pi.registerMcpServer()` 注册（不自造工具、不造 prompt 段落）：
+
+- **配置来源**：B 的用户级 `$PI_CODING_AGENT_DIR/mcp.json`（或 `~/.pi/agent/mcp.json`）+ 项目级 `<cwd>/.pi/mcp.json`，按 pi 原版规则合并（项目同名条目整体替换；只含 enabled/exposure/toolExposure 的条目仅覆盖这三项）。
+- **stdio 条目** → 重写为 `ssh <host> "cd <B 的 cwd> && exec <command> <args...>"`：服务器进程真正在 B 上拉起（e2e 断言进程在 B 写了 proof 文件）。`~/` 展开为 B 的 `$HOME`；`env` 在 B 上 export（`$VAR`/`$(...)` 留给 B 的 shell 展开）；包装连接不用 ControlMaster（长连接不能被 mux master 退出带走），带 `BatchMode=yes`。
+- **http 条目**：url 指向 B 的 loopback（localhost/127.0.0.1/::1）时自动开 `ssh -N -L` 隧道并把 url 改写到本地端口；LAN/公网 url 原样注册（连接进程仍在 A，但服务在 B——属网络拓扑，扩展不越俎代庖）。
+- **A 优先**：pi 中 mcp.json 同名服务器优先于扩展注册的，名字与 A 本地 mcp.json 冲突的条目直接跳过（注册了也是死代码）。想让 MCP 全部来自 B：pi 启动加 `--no-mcp`（此时 A 不加载任何 MCP，B 的成为唯一来源）。
+- 失败降级为警告（不影响其他工具）；`/remote-exec off` 与 `session_shutdown` 时注销服务器并关隧道。
+- 测试：`smoke:mcp` 37 项（合并/规划规则 + SSH 集成：A 优先跳过、隧道连通、stdio 进程确在 B 运行）；e2e 场景 7 用真实 pi 断言 `mcp__*` 工具可见且调用落 B。POSIX/PowerShell 双后端全绿。
+
 ### 环境变量政策（只在明确契约上转发，绝不透传 A 的 env）
 
 - **B 自己的登录环境是权威**：远端命令天然继承 sshd 登录 shell 的环境（`PATH`/`HOME`/`USER`/`LANG`/`TMPDIR`…都是 B 的）。不探测、不枚举、不镜像 A 的 env。
@@ -199,7 +210,8 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **grep 远端化**（execute 覆盖，保持元数据零漂移）：远端 `rg --json` + pi 同款解析/格式化；POSIX（流式 + 提前 kill）与 PowerShell（`& rg @a`）双后端均可用；文件检查 53 项 + 扩展检查 64 项双后端全绿
 - [x] **自动发现加载验证**：扩展拷进 `<agent-dir>/extensions/pi-remote-exec/`（package.json manifest），pi 不传 `-e` 自动加载并远端执行成功（场景 ③）
 - [x] **手动开关**：默认惰性；`/remote-exec on <host> / off / status` 运行时切换（RPC 实测真实 pi 进程内生效）；`--remote-exec <host>` CLI flag（真实 pi 实测）；`off` 恢复本地工具；env 选项在 flag/command 提供 host 时仍生效
-- [x] **无痕提示词回灌**：激活时 SSH 采集 B 的 cwd/AGENTS.md/skills（按 pi 原版规则）→ `before_agent_start` 覆盖原版 `systemPromptOptions.cwd/contextFiles/skills`，不造新 section；profile 测试 14 项双后端 + e2e 42 项（真实 pi prompt 断言）全绿
+- [x] **无痕提示词回灌**：激活时 SSH 采集 B 的 cwd/AGENTS.md/skills（按 pi 原版规则）→ `before_agent_start` 覆盖原版 `systemPromptOptions.cwd/contextFiles/skills`，不造新 section；profile 测试 14 项双后端 + e2e 场景 6（真实 pi prompt 断言）全绿
+- [x] **MCP 远端化**：SSH 取 B 的 mcp.json（用户级+项目级按 pi 规则合并）→ 官方 `pi.registerMcpServer()`；stdio 经 ssh 包装进程落 B，loopback http 自动 `ssh -L` 隧道，A 同名优先跳过；`smoke:mcp` 37 项 + e2e 场景 7（真实 pi 调用落 B）POSIX/PowerShell/musl 容器全绿
 - [ ] **M3** 真机 Windows 验收、持久 helper 协议
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
 - [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）
@@ -215,14 +227,18 @@ npm run smoke:config # 纯单元测试：env 配置解析与引号分词
 npm run smoke:profile -- root@localhost 2222  # 远端 prompt 输入采集（AGENTS.md/skills，B 路径）
 npm run smoke:file   # read/write/edit/ls/find/grep 端到端冒烟（走 pi 真实工具定义）
 npm run smoke:ext    # 扩展注册 + 零感知元数据一致性检查 + 端到端执行
-npm run smoke:e2e -- root@localhost 2222   # 真实 pi 进程（--print + mock LLM）端到端：bash/write/read 落到 B
+npm run smoke:mcp    # MCP 远端化：mcp.json 合并/规划规则 + SSH 集成（隧道、stdio 进程落 B）
+npm run smoke:e2e -- root@localhost 2222   # 真实 pi 进程（--print + mock LLM）端到端：全部能力落到 B
 ```
 
 `test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的
-tool call 执行三个场景：① 依次调 `bash` / `write` / `read`；② `--tools +codemode` 下由 codemode 脚本
-调用 `tools.write` / `tools.read` / `tools.bash`；③ 把扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`
-（`package.json` 的 `pi.extensions` manifest + `src/`），**不传 `-e`** 靠自动发现加载。断言工具结果里带回 B
-的 hostname 与命令输出，并用 ssh 影子校验 B 上的文件确实被写入（共 23 项检查）。
+tool call 执行 7 个场景：① 依次调 `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode`
+下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 把扩展按用户方式装进
+`<agent-dir>/extensions/pi-remote-exec/`（`package.json` 的 `pi.extensions` manifest + `src/`），**不传 `-e`**
+靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/
+PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；
+⑦ MCP——B 的 mcp.json 服务器被注册且 `mcp__*` 工具调用真正落 B。断言工具结果里带回 B 的 hostname 与命令
+输出，并用 ssh 影子校验 B 上的文件确实被写入（共 47–48 项检查，随 A/B 是否同机略有增减）。
 
 参考 [agentline](https://github.com/mybilibili-project/agentline) 验证过的「工具执行位置与会话位置解耦」路线，把方向反过来：**本地大脑 + 远端手脚**。
 

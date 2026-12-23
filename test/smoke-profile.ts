@@ -5,8 +5,9 @@
  * Usage: node test/smoke-profile.ts [ssh-target] [port]
  * (env PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=/tmp/pwsh-portable/pwsh for pwsh)
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetchRemoteProfile } from "../src/remote-profile.ts";
 import type { RemoteExecConfig } from "../src/remote-ops.ts";
@@ -14,6 +15,8 @@ import type { RemoteExecConfig } from "../src/remote-ops.ts";
 const host = process.argv[2] ?? "localhost";
 const port = process.argv[3];
 const sshArgs = [
+	"-o",
+	"BatchMode=yes",
 	"-o",
 	"UserKnownHostsFile=/dev/null",
 	"-o",
@@ -33,6 +36,7 @@ function expect(cond: boolean, label: string, detail = "") {
 }
 
 const root = mkdtempSync(join(tmpdir(), "pire-profile-"));
+const remoteBase = `/tmp/pire-profile-${Date.now()}`;
 try {
 	mkdirSync(join(root, "sub", ".pi", "skills", "alpha"), { recursive: true });
 	mkdirSync(join(root, "sub", ".pi", "skills", "nested", "deep"), { recursive: true });
@@ -66,29 +70,43 @@ try {
 	);
 	writeFileSync(join(root, "sub", ".pi", "skills", "nodesc.md"), "no frontmatter here\n");
 
+	// Upload the fixture tree to B so this works against any remote (not just localhost).
+	const tarRes = spawnSync("tar", ["-C", root, "-cf", "-", "."]);
+	if (tarRes.status !== 0) throw new Error(`tar failed: ${tarRes.stderr}`);
+	const up = spawnSync("ssh", [
+		...sshArgs,
+		host,
+		`rm -rf '${remoteBase}' && mkdir -p '${remoteBase}' && tar -C '${remoteBase}' -xf - && echo UP_OK`,
+	], { input: tarRes.stdout });
+	if (up.status !== 0 || !String(up.stdout).includes("UP_OK")) {
+		throw new Error(`fixture upload to B failed: ${up.stderr}`);
+	}
+
 	const config: RemoteExecConfig = {
 		host,
 		sshArgs,
-		pathMap: [["/rem-root", root]],
 		backend: (process.env.PIREMOTE_TEST_BACKEND as RemoteExecConfig["backend"]) || undefined,
 		powershellPath: process.env.PIREMOTE_TEST_PWSH || undefined,
 	};
 	console.log(`backend: ${config.backend ?? "auto"}`);
 
-	const profile = await fetchRemoteProfile(config, join(root, "sub"));
+	const profile = await fetchRemoteProfile(config, join(remoteBase, "sub"));
 	console.log("contextFiles:", profile.contextFiles.map((f) => f.path));
 	console.log("skills:", profile.skills.map((s) => s.name));
 
 	// Context files: global agent dir (if B has one) first, then ancestors outermost → innermost.
 	const paths = profile.contextFiles.map((f) => f.path);
-	const rootCtxIdx = paths.indexOf(join(root, "AGENTS.md"));
-	const subCtxIdx = paths.indexOf(join(root, "sub", "CLAUDE.md"));
+	const rootCtxIdx = paths.indexOf(join(remoteBase, "AGENTS.md"));
+	const subCtxIdx = paths.indexOf(join(remoteBase, "sub", "CLAUDE.md"));
 	expect(rootCtxIdx >= 0, "remote root AGENTS.md found", JSON.stringify(paths));
 	expect(subCtxIdx > rootCtxIdx, "child CLAUDE.md comes after ancestor AGENTS.md", JSON.stringify(paths));
 	expect(profile.contextFiles[rootCtxIdx].content === "ROOT_AGENT_MD\n", "context content fetched intact");
 	expect(profile.contextFiles[subCtxIdx].content === "SUB_CLAUDE_MD\n", "child context content fetched intact");
-	const globalCtx = join(homedir(), ".pi/agent/AGENTS.md");
-	if (existsSync(globalCtx)) {
+	// Global agent-dir context: ask B where its agent dir is and whether it has an AGENTS.md.
+	const bAgentDir = spawnSync("ssh", [...sshArgs, host, 'echo "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"'], { encoding: "utf8" }).stdout.trim();
+	const globalCtx = join(bAgentDir, "AGENTS.md");
+	const bHasGlobal = spawnSync("ssh", [...sshArgs, host, `test -f '${globalCtx}' && echo YES || true`], { encoding: "utf8" }).stdout.includes("YES");
+	if (bHasGlobal) {
 		expect(paths[0] === globalCtx, "remote global agent-dir context comes first", JSON.stringify(paths));
 	} else {
 		expect(true, "no global agent-dir context on B (skipped)");
@@ -98,7 +116,7 @@ try {
 	const byName = new Map(profile.skills.map((s) => [s.name, s]));
 	expect(byName.has("alpha-skill"), "SKILL.md skill loaded (frontmatter name)", JSON.stringify([...byName.keys()]));
 	expect(byName.get("alpha-skill")!.description === "Alpha skill description", "skill description parsed");
-	expect(byName.get("alpha-skill")!.filePath === join(root, "sub", ".pi", "skills", "alpha", "SKILL.md"), "skill location is the B path", byName.get("alpha-skill")!.filePath);
+	expect(byName.get("alpha-skill")!.filePath === join(remoteBase, "sub", ".pi", "skills", "alpha", "SKILL.md"), "skill location is the B path", byName.get("alpha-skill")!.filePath);
 	expect(byName.has("deep"), "nested SKILL.md discovered with dir-name fallback", JSON.stringify([...byName.keys()]));
 	expect(byName.has("with-sub"), "SKILL.md directory treated as skill root");
 	expect(!byName.has("shadowed-child"), "no recursion into subdirs of a SKILL.md directory");
@@ -109,4 +127,5 @@ try {
 	console.log(`\nALL PROFILE SMOKE TESTS PASSED (${passed} checks)`);
 } finally {
 	rmSync(root, { recursive: true, force: true });
+	spawnSync("ssh", [...sshArgs, host, `rm -rf '${remoteBase}'`]);
 }

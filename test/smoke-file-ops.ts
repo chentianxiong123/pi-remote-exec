@@ -48,6 +48,8 @@ const host = process.argv[2] ?? "localhost";
 const port = process.argv[3];
 const sshArgs = [
 	"-o",
+	"BatchMode=yes",
+	"-o",
 	"UserKnownHostsFile=/dev/null",
 	"-o",
 	"StrictHostKeyChecking=no",
@@ -315,25 +317,35 @@ async function main() {
 	expect(textOf(mr).includes("ONE") && textOf(mr).includes("FOUR") && textOf(mr).includes("two"), "multi-block edit applied", textOf(mr));
 
 	console.log(`\n=== EACCES (permission denied) ===`);
-	await writeTool.execute("t17", { path: "locked.txt", content: "secret\n" }, undefined, undefined, ctx);
-	await bashOps.exec("chmod 000 locked.txt", "/pi-work", { onData: () => {} });
-	let readDenied = "";
-	try {
-		await readTool.execute("t18", { path: "locked.txt" }, undefined, undefined, ctx);
-		fail("read on chmod 000 file errors", "read did not throw");
-	} catch (e) {
-		readDenied = e instanceof Error ? e.message : String(e);
+	// root bypasses chmod 000 — only meaningful on a non-root remote (e.g. the localhost run as a1).
+	let uidOut = "";
+	await bashOps.exec("id -u", "/pi-work", { onData: (d: string) => {
+		uidOut += d;
+	} });
+	const remoteUid = uidOut.trim();
+	if (remoteUid === "0") {
+		console.log("  SKIP  EACCES checks (remote runs as root — chmod 000 does not deny root)");
+	} else {
+		await writeTool.execute("t17", { path: "locked.txt", content: "secret\n" }, undefined, undefined, ctx);
+		await bashOps.exec("chmod 000 locked.txt", "/pi-work", { onData: () => {} });
+		let readDenied = "";
+		try {
+			await readTool.execute("t18", { path: "locked.txt" }, undefined, undefined, ctx);
+			fail("read on chmod 000 file errors", "read did not throw");
+		} catch (e) {
+			readDenied = e instanceof Error ? e.message : String(e);
+		}
+		expect(readDenied.includes("EACCES"), "read on unreadable file throws EACCES", readDenied);
+		let editDenied = "";
+		try {
+			await editTool.execute("t19", { path: "locked.txt", edits: [{ oldText: "secret", newText: "x" }] }, undefined, undefined, ctx);
+			fail("edit on chmod 000 file errors", "edit did not throw");
+		} catch (e) {
+			editDenied = e instanceof Error ? e.message : String(e);
+		}
+		expect(editDenied.includes("EACCES"), "edit on unwritable file reports EACCES", editDenied);
+		await bashOps.exec("chmod 644 locked.txt", "/pi-work", { onData: () => {} });
 	}
-	expect(readDenied.includes("EACCES"), "read on unreadable file throws EACCES", readDenied);
-	let editDenied = "";
-	try {
-		await editTool.execute("t19", { path: "locked.txt", edits: [{ oldText: "secret", newText: "x" }] }, undefined, undefined, ctx);
-		fail("edit on chmod 000 file errors", "edit did not throw");
-	} catch (e) {
-		editDenied = e instanceof Error ? e.message : String(e);
-	}
-	expect(editDenied.includes("EACCES"), "edit on unwritable file reports EACCES", editDenied);
-	await bashOps.exec("chmod 644 locked.txt", "/pi-work", { onData: () => {} });
 
 	console.log(`\n=== large file round-trip ===`);
 	const bigContent = ("0123456789abcdef".repeat(64) + "\n").repeat(200); // ~234KB

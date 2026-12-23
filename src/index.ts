@@ -47,6 +47,7 @@ import {
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
 import { createRemoteGrepDefinition } from "./remote-grep.ts";
+import { disableRemoteMcp, enableRemoteMcp, type RemoteMcpState } from "./remote-mcp.ts";
 import { fetchRemoteProfile, mapSessionCwd, type RemoteProfile } from "./remote-profile.ts";
 import {
 	closeControlMaster,
@@ -93,6 +94,7 @@ function usageError(message: string): string {
 export default function (pi: ExtensionAPI) {
 	let activeConfig: RemoteExecConfig | null = null;
 	let remoteProfile: { mappedCwd: string; profile: RemoteProfile } | null = null;
+	let remoteMcp: RemoteMcpState | null = null;
 
 	// Respect pi's own CLI switches: if the user disabled context files / skills, the remote
 	// profile must not inject them either (pi on B would behave the same way).
@@ -139,13 +141,18 @@ export default function (pi: ExtensionAPI) {
 		registerRemoteTools(pi, config, cwd);
 		activeConfig = config;
 		remoteProfile = null;
-		const ok = await ensureProfile(config, mapSessionCwd(config, cwd));
+		remoteMcp = null;
+		const mappedCwd = mapSessionCwd(config, cwd);
+		const ok = await ensureProfile(config, mappedCwd);
 		if (!ok) {
 			ctx.ui.notify(
 				"pi-remote-exec: could not fetch remote prompt inputs (cwd/AGENTS.md/skills) — prompt falls back to local inputs.",
 				"warning",
 			);
 		}
+		// MCP: register B's own mcp.json servers so their processes run on B (stdio wrapped in ssh,
+		// loopback http through an ssh -L tunnel). Best effort — failures degrade to a warning.
+		remoteMcp = await enableRemoteMcp(pi, config, mappedCwd, cwd, (message, level) => ctx.ui.notify(message, level));
 		await notifyReport(config, ctx);
 	};
 
@@ -158,6 +165,8 @@ export default function (pi: ExtensionAPI) {
 		registerLocalTools(pi, cwd);
 		activeConfig = null;
 		remoteProfile = null;
+		disableRemoteMcp(pi, remoteMcp);
+		remoteMcp = null;
 		await closeControlMaster(old);
 		ctx.ui.notify(`pi-remote-exec: OFF — tools are local again (was ${old.host}).`, "info");
 	};
@@ -238,6 +247,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
+		disableRemoteMcp(pi, remoteMcp);
+		remoteMcp = null;
 		if (activeConfig) await closeControlMaster(activeConfig);
 	});
 }

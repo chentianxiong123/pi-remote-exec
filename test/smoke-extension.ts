@@ -26,6 +26,8 @@ const host = process.argv[2] ?? "localhost";
 const port = process.argv[3];
 const sshArgs = [
 	"-o",
+	"BatchMode=yes",
+	"-o",
 	"UserKnownHostsFile=/dev/null",
 	"-o",
 	"StrictHostKeyChecking=no",
@@ -185,9 +187,9 @@ expect(lastMsg().includes("OFF — tools are local"), "status reports OFF", last
 
 console.log("=== /remote-exec on <host> re-enables remote at runtime ===");
 notifications.length = 0;
-await runCommand("on localhost");
+await runCommand(`on ${host}`);
 const onMsg = notifications.find((n) => n.msg.includes("bash/read/write/edit/ls/find/grep →"))?.msg ?? "";
-expect(onMsg.includes("→ localhost"), "on reports the new remote host", JSON.stringify(notifications));
+expect(onMsg.includes(`→ ${host}`), "on reports the new remote host", JSON.stringify(notifications));
 const rw = await writeDef().execute("r1", { path: "ext.txt", content: "remote again\n" }, undefined, undefined, fakeCtx);
 expect(JSON.stringify(rw).includes("Successfully wrote to ext.txt"), "on: write succeeds", JSON.stringify(rw));
 const rr = await readDef().execute("r2", { path: "ext.txt" }, undefined, undefined, fakeCtx);
@@ -243,7 +245,7 @@ console.log("=== --remote-exec flag activation (env has no host) ===");
 const savedHost = process.env.PI_REMOTE_EXEC_HOST;
 delete process.env.PI_REMOTE_EXEC_HOST;
 try {
-	const flagged = makeFakePi({ "remote-exec": "localhost" });
+	const flagged = makeFakePi({ "remote-exec": host });
 	extension(flagged.pi);
 	const flagNotes: any[] = [];
 	await flagged.handlers.get("session_start")(
@@ -252,7 +254,7 @@ try {
 	);
 	expect(flagged.registered.size === 7, "flag: all seven tools registered", `size=${flagged.registered.size}`);
 	expect(
-		flagNotes.some((n) => n.msg.includes("→ localhost")),
+		flagNotes.some((n) => n.msg.includes(`→ ${host}`)),
 		"flag: report names the flag host",
 		JSON.stringify(flagNotes),
 	);

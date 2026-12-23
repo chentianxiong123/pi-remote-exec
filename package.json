@@ -22,6 +22,7 @@
     "smoke": "node test/smoke-remote-ops.ts",
     "smoke:config": "node test/smoke-config.ts",
     "smoke:profile": "node test/smoke-profile.ts",
+    "smoke:mcp": "node test/smoke-mcp.ts",
     "smoke:file": "node test/smoke-file-ops.ts",
     "smoke:ext": "node test/smoke-extension.ts",
     "smoke:e2e": "node test/integration-pi-e2e.ts",

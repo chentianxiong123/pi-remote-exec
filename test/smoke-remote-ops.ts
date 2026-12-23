@@ -16,6 +16,8 @@ const port = process.argv[3];
 // Isolate host-key checking so a stale/changed known_hosts entry can't break the test.
 const sshArgs = [
 	"-o",
+	"BatchMode=yes",
+	"-o",
 	"UserKnownHostsFile=/dev/null",
 	"-o",
 	"StrictHostKeyChecking=no",
