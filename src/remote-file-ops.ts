@@ -418,7 +418,19 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 				raw = result.stdout.toString("utf8");
 			} else {
 				// -1 one per line, -A includes dotfiles (except . and ..), -p appends '/' to directories.
-				const result = await runRemote(config, `ls -1Ap ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
+				// Pre-check with error markers so a missing / non-directory path yields the same
+				// Node-style ENOENT / EISDIR as the PowerShell backend (ls's own error text is
+				// locale-dependent and doesn't carry a .code).
+				const result = await runRemote(
+					config,
+					[
+						`p=${quote(remotePath)}`,
+						`if [ ! -e "$p" ]; then printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; fi`,
+						`if [ ! -d "$p" ]; then printf 'PI_REMOTE_ERR:EISDIR\\n' >&2; exit 1; fi`,
+						`ls -1Ap "$p"`,
+					].join("\n"),
+					{ timeout: FILE_OP_TIMEOUT },
+				);
 				throwIfFailed(result, "readdir", remotePath);
 				raw = result.stdout.toString("utf8");
 			}

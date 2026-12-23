@@ -415,6 +415,17 @@ async function main() {
 		editMissingMsg,
 	);
 
+	// Direct readdir on a missing path must carry .code ENOENT (Node-style) on both backends.
+	const lsOpsDirect = createRemoteLsOperations(config);
+	let readdirMissingCode: unknown = null;
+	try {
+		await lsOpsDirect.readdir("/pi-work/does-not-exist-dir");
+		fail("readdir missing dir errors", "did not throw");
+	} catch (err) {
+		readdirMissingCode = (err as NodeJS.ErrnoException).code;
+	}
+	expect(readdirMissingCode === "ENOENT", "readdir missing dir reports ENOENT code", String(readdirMissingCode));
+
 	console.log(`\nALL FILE-OP SMOKE TESTS PASSED (${passed} checks)`);
 }
 
