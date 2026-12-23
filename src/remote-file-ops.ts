@@ -87,6 +87,9 @@ function posixWriteScript(remotePath: string): string {
 	return [
 		`p=${quote(remotePath)}`,
 		`if [ -d "$p" ]; then printf 'PI_REMOTE_ERR:EISDIR\\n' >&2; exit 1; fi`,
+		// Missing parent directory is ENOENT (matches Node fs semantics), not a generic failure.
+		`d=$(dirname "$p" 2>/dev/null) || d=`,
+		`if [ -n "$d" ] && [ ! -d "$d" ]; then printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; fi`,
 		`cat > "$p"`,
 	].join("\n");
 }
@@ -150,7 +153,13 @@ function psWriteScript(remotePath: string): string {
 		`$ErrorActionPreference = 'Stop'`,
 		`$p = ${psQuote(remotePath)}`,
 		`if (Test-Path -LiteralPath $p -PathType Container) { [Console]::Error.WriteLine('PI_REMOTE_ERR:EISDIR'); exit 1 }`,
-		`try { $raw = [Console]::In.ReadToEnd(); $bytes = [Convert]::FromBase64String($raw); [IO.File]::WriteAllBytes($p, $bytes) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+		`$raw = [Console]::In.ReadToEnd()`,
+		`$bytes = [Convert]::FromBase64String($raw)`,
+		// DirectoryNotFoundException (missing parent) is ENOENT, not EACCES — found by real-machine
+		// Windows acceptance. Any other failure (e.g. UnauthorizedAccessException) stays EACCES.
+		`try { [IO.File]::WriteAllBytes($p, $bytes) }`,
+		`catch [System.IO.DirectoryNotFoundException] { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
+		`catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
 	].join("\n");
 }
 
@@ -413,7 +422,10 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 				raw = result.stdout.toString("utf8");
 			}
 
-			for (const line of raw.split("\n")) {
+			for (const rawLine of raw.split("\n")) {
+				// PowerShell's WriteLine emits CRLF; strip any trailing \r so entry names stay clean
+				// (found by real-machine Windows acceptance; POSIX ls never emits it).
+				const line = rawLine.replace(/\r$/, "");
 				if (!line) continue;
 				const dir = line.endsWith("/");
 				const name = dir ? line.slice(0, -1) : line;

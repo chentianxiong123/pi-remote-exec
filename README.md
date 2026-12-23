@@ -196,7 +196,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 ## 已知边界（pi 自身 seam 的限制）
 
 - **`find` 已远端化**（走 `FindOperations.glob` seam）：不依赖远端 fd。与本地 fd 的行为差异：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore `**/node_modules/**`、`**/.git/**`），结果顺序为远端遍历顺序（工具输出不再排序）。
-- **Windows 原生远端**：数据面已有 PowerShell 后端（见上节，脚本在 pwsh 7.7.1 验证，真机 Windows 未验收）；命令面 `bash` 契约仍依赖 WSL/Git Bash 等 POSIX 层或按平台配对（Windows 脑→pi 的 `powershell` 工具）。
+- **Windows 原生远端**：数据面已**真机验收**（Windows 11 24H2 / build 26100，OpenSSH for Windows，默认 shell cmd.exe，GBK 代码页，PowerShell 5.1 + pwsh 7.6.7）：能力探测自动选 PowerShell 后端；write/read 字节精确（中文+emoji，base64 传输免疫代码页）、edit、ls、find、pathMap（Linux 路径→盘符）、ENOENT/EISDIR 错误保真全部通过。验收中修复两个真机独有 bug（PowerShell `WriteLine` 的 CRLF 污染 readdir 条目名；.NET `DirectoryNotFoundException` 误报 EACCES 而非 ENOENT）。**命令面 `bash`**：B 无 POSIX shell 时扩展抛清晰指引错误（不再让 cmd.exe 吐乱码）；要用需 B 装 WSL/Git Bash 或 `PI_REMOTE_EXEC_SHELL` 指向 POSIX shell，或按平台配对（Windows 脑→pi 的 `powershell` 工具）。
 
 ## 里程碑
 
@@ -206,13 +206,14 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **M2 `read` / `write` / `edit` 远端 Operations**：纯 POSIX 原语零部署实现、字节精确、带 `.code` 的错误、路径映射、能力探测自动选 bash、ControlMaster 连接复用；25 项文件操作端到端检查（含 pathMap） + 64 项零感知元数据一致性检查在 musl 容器通过
 - [x] **ls 远端 Operations**（opt-in，`defaultActive: false`）：`test -e`/`test -d`/`ls -1Ap` + 条目类型缓存
 - [x] **find 远端 Operations**（opt-in，走 `FindOperations.glob` seam）：远端 `find . -print` / PowerShell 递归枚举 + 本地 fd 风格 glob 匹配；40 项文件检查 + 51 项扩展检查在 POSIX 与 PowerShell 双后端全绿
-- [x] **Windows/PowerShell 数据面后端**：`powershell -EncodedCommand` + .NET API 实现 read/write/edit/ls；自动探测 Windows 或 `PI_REMOTE_EXEC_BACKEND=powershell` 强制；脚本经 ssh→pwsh 7.7.1 跑通全部 62 项检查（真机 Windows 待验收）
+- [x] **Windows/PowerShell 数据面后端**：`powershell -EncodedCommand` + .NET API 实现 read/write/edit/ls；自动探测 Windows 或 `PI_REMOTE_EXEC_BACKEND=powershell` 强制；脚本经 ssh→pwsh 7.7.1 跑通全部 62 项检查（真机验收见下条）
 - [x] **grep 远端化**（execute 覆盖，保持元数据零漂移）：远端 `rg --json` + pi 同款解析/格式化；POSIX（流式 + 提前 kill）与 PowerShell（`& rg @a`）双后端均可用；文件检查 53 项 + 扩展检查 64 项双后端全绿
 - [x] **自动发现加载验证**：扩展拷进 `<agent-dir>/extensions/pi-remote-exec/`（package.json manifest），pi 不传 `-e` 自动加载并远端执行成功（场景 ③）
 - [x] **手动开关**：默认惰性；`/remote-exec on <host> / off / status` 运行时切换（RPC 实测真实 pi 进程内生效）；`--remote-exec <host>` CLI flag（真实 pi 实测）；`off` 恢复本地工具；env 选项在 flag/command 提供 host 时仍生效
 - [x] **无痕提示词回灌**：激活时 SSH 采集 B 的 cwd/AGENTS.md/skills（按 pi 原版规则）→ `before_agent_start` 覆盖原版 `systemPromptOptions.cwd/contextFiles/skills`，不造新 section；profile 测试 14 项双后端 + e2e 场景 6（真实 pi prompt 断言）全绿
 - [x] **MCP 远端化**：SSH 取 B 的 mcp.json（用户级+项目级按 pi 规则合并）→ 官方 `pi.registerMcpServer()`；stdio 经 ssh 包装进程落 B，loopback http 自动 `ssh -L` 隧道，A 同名优先跳过；`smoke:mcp` 37 项 + e2e 场景 7（真实 pi 调用落 B）POSIX/PowerShell/musl 容器全绿
-- [ ] **M3** 真机 Windows 验收、持久 helper 协议
+- [x] **真机 Windows 验收（数据面）**：Windows 11 24H2 真机（192.168.31.12，cmd.exe 默认 shell + GBK 代码页 + PS 5.1/pwsh 7.6.7，无 bash/rg/fd）——能力探测自动选 PowerShell 后端；write/read 字节精确（含中文+emoji）、edit、ls、find、pathMap、ENOENT 全过；修复两个真机独有 bug（readdir CRLF 污染、DirectoryNotFoundException 误报 EACCES）；新增命令面护栏（无 POSIX shell 时抛指引错误而非 cmd 乱码）；回归：smoke:file 56 项双后端 + 54 项 musl + e2e 47 项全绿
+- [ ] **M3** 持久 helper 协议（可选长线）；真机 Windows 命令面（B 装 WSL/Git Bash 的场景）待验收
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
 - [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）
 - [ ] 真机 B 验收：物理第二台机器（当前用容器/本机 sshd 代 B）

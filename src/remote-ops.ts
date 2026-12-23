@@ -406,6 +406,21 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
 			const remoteShell = await resolveRemoteShell(config);
+			// Command-plane guard (found by real-machine Windows acceptance): on a native Windows
+			// remote with no POSIX shell, the command string would land in cmd.exe and produce
+			// garbled, unactionable output. Fail loudly with guidance instead. The file tools are
+			// unaffected — they run through the PowerShell data-plane backend.
+			if (!remoteShell) {
+				const caps = await probeCapabilities(config);
+				if (caps.hasPowerShell && !caps.hasBash) {
+					throw new Error(
+						"pi-remote-exec: the bash command plane needs a POSIX shell on the remote machine, " +
+							"but this Windows host has none. File tools (read/write/edit/ls/find) still work " +
+							"via the PowerShell backend. Install WSL/Git Bash on the remote, or set " +
+							"PI_REMOTE_EXEC_SHELL to a POSIX shell (e.g. Git Bash's bash.exe).",
+					);
+				}
+			}
 			const remoteEnv = buildRemoteEnv(config, env);
 			const envExports = Object.entries(remoteEnv)
 				.map(([key, value]) => `export ${key}=${quote(value)}`)

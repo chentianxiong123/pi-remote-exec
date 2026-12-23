@@ -159,6 +159,20 @@ async function main() {
 	});
 	expect(bres.exitCode === 0 && bashOut.includes("BETA"), "bash runs in mapped cwd and sees edited file", `${bres.exitCode} ${bashOut}`);
 
+	console.log(`\n=== command-plane guard (shell-less Windows remote) ===`);
+	// On a native Windows remote with no POSIX shell, the bash tool must fail with clear guidance
+	// instead of dumping garbled cmd.exe output (real-machine Windows acceptance finding).
+	if (caps.hasPowerShell && !caps.hasBash) {
+		try {
+			await bashOps.exec("echo x", "/pi-work", { onData: () => {} });
+			fail("bash on a shell-less Windows remote throws a guidance error", "did not throw");
+		} catch (e) {
+			expect(String((e as Error).message).includes("POSIX shell"), "guidance error explains the POSIX shell requirement", String(e));
+		}
+	} else {
+		expect(true, "command-plane guard check skipped (remote has a POSIX shell)");
+	}
+
 	console.log(`\n=== ls ===`);
 	await bashOps.exec("mkdir -p sub && touch .hidden", "/pi-work", { onData: () => {} });
 	const lsr = await lsTool.execute("t9", { path: "." }, undefined, undefined, ctx);
@@ -168,6 +182,9 @@ async function main() {
 		"ls lists files, dirs (with / suffix) and dotfiles",
 		ltext,
 	);
+	// Regression guard: PowerShell's WriteLine emits CRLF — entry names must not carry a stray \r
+	// (found by real-machine Windows acceptance; substring includes() checks can't catch it).
+	expect(!ltext.includes("\r"), "ls entry names carry no stray CR (PowerShell CRLF regression guard)", JSON.stringify(ltext.slice(0, 200)));
 	const missingList = await lsTool.execute("t10", { path: "no-such-dir" }, undefined, undefined, ctx).catch((e) => e);
 	expect(String(missingList).includes("Path not found"), "ls reports missing path", String(missingList));
 
@@ -315,6 +332,16 @@ async function main() {
 	expect(textOf(me).includes("Successfully replaced 2 block(s)"), "multi-block edit succeeds", textOf(me));
 	const mr = await readTool.execute("t16", { path: "multi.txt" }, undefined, undefined, ctx);
 	expect(textOf(mr).includes("ONE") && textOf(mr).includes("FOUR") && textOf(mr).includes("two"), "multi-block edit applied", textOf(mr));
+
+	console.log(`\n=== write to missing parent directory → ENOENT ===`);
+	// Operations-level check (pi's write tool mkdirs first, so this is only reachable directly).
+	const writeOpsProbe = createRemoteWriteOperations(config);
+	try {
+		await writeOpsProbe.writeFile("/pi-work/no-such-dir-xyz/f.txt", "x");
+		fail("write to missing parent throws", "did not throw");
+	} catch (e) {
+		expect((e as NodeJS.ErrnoException).code === "ENOENT", "write to missing parent reports ENOENT (not EACCES)", `${(e as Error).message}`);
+	}
 
 	console.log(`\n=== EACCES (permission denied) ===`);
 	// root bypasses chmod 000 — only meaningful on a non-root remote (e.g. the localhost run as a1).
