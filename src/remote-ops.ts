@@ -465,7 +465,7 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 					// instead of silently running the command from the login directory.
 					psLines.push(
 						`if (-not (Test-Path -LiteralPath ${psQuote(mappedCwd)})) {`,
-						`  [Console]::Error.WriteLine('pi-remote-exec: remote cwd not found: ' + ${psQuote(mappedCwd)} + ' — set a workspace: /remote-exec setup <host> <remote-path>')`,
+						`  [Console]::Error.WriteLine('pi-remote-exec: remote cwd not found: ' + ${psQuote(mappedCwd)} + ' — set a workspace: /remote-exec setup <host> remoteCwd=<remote-path>')`,
 						`  exit 126`,
 						`}`,
 						`Set-Location -LiteralPath ${psQuote(mappedCwd)}`,
@@ -482,7 +482,7 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 				// Fail loudly (and distinguishably) when the cwd does not exist on the remote,
 				// instead of silently running the command from the login directory.
 				const cdPart = mappedCwd
-					? `cd ${quote(mappedCwd)} 2>/dev/null || { echo "pi-remote-exec: remote cwd not found: ${mappedCwd} — set a workspace: /remote-exec setup <host> <remote-path>" >&2; exit 126; }`
+					? `cd ${quote(mappedCwd)} 2>/dev/null || { echo "pi-remote-exec: remote cwd not found: ${mappedCwd} — set a workspace: /remote-exec setup <host> remoteCwd=<remote-path>" >&2; exit 126; }`
 					: "";
 				// When a remote shell is configured/resolved, hand the command to it via `-c` (single-quoted
 				// so the login shell passes it through verbatim) instead of letting the login shell parse it.

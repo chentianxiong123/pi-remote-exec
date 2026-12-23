@@ -297,9 +297,9 @@ console.log("\n=== target manager: ls / setup / bare alias ===");
 		expect(lsOut.includes("· pilotest") && lsOut.includes("no profile"), "ls marks alias without profile", lsOut);
 		expect(lsOut.includes("localhost"), "ls shows reach (HostName) parsed from ssh config", lsOut);
 
-		// setup (legacy positional remoteCwd): writes a profile under PI_REMOTE_EXEC_HOME.
+		// setup key=value: writes a profile under PI_REMOTE_EXEC_HOME.
 		notifications.length = 0;
-		await runCommand("setup pilotest C:/pire-work");
+		await runCommand("setup pilotest remoteCwd=C:/pire-work");
 		expect(lastMsg().includes("saved") && lastMsg().includes("for pilotest"), "setup reports save", lastMsg());
 		expect(existsSync(join(homeDir, "config.json")), "setup wrote config.json under PI_REMOTE_EXEC_HOME");
 

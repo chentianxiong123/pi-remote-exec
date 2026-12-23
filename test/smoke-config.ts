@@ -204,7 +204,7 @@ console.log("\n=== parseProfilePatch (setup key=value) ===");
 	r = parseProfilePatch(["backend=powershell", "remoteCwd=C:/work", "shell=auto"]);
 	expect(r.patch?.backend === "powershell" && r.patch?.remoteCwd === "C:/work" && r.patch?.shell === "auto", "multi key=value", JSON.stringify(r));
 	r = parseProfilePatch(["C:/legacy-work"]);
-	expect(r.error === undefined && r.patch?.remoteCwd === "C:/legacy-work", "bare token = remoteCwd (legacy)", JSON.stringify(r));
+	expect(typeof r.error === "string" && r.error.includes("key=value"), "bare token rejected (no legacy form)", JSON.stringify(r));
 	r = parseProfilePatch(["pathMap=/a=/b,/c=/d"]);
 	expect(r.patch?.pathMap?.["/a"] === "/b" && r.patch?.pathMap?.["/c"] === "/d", "pathMap pairs", JSON.stringify(r));
 	r = parseProfilePatch(["backend=cmd"]);
@@ -214,7 +214,7 @@ console.log("\n=== parseProfilePatch (setup key=value) ===");
 	r = parseProfilePatch([]);
 	expect(typeof r.error === "string", "empty → error", JSON.stringify(r));
 	r = parseProfilePatch(["C:/a", "C:/b"]);
-	expect(typeof r.error === "string" && r.error.includes("two bare paths"), "two bare paths rejected", JSON.stringify(r));
+	expect(typeof r.error === "string" && r.error.includes("key=value"), "bare tokens rejected", JSON.stringify(r));
 }
 
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);

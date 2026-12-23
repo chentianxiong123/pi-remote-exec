@@ -272,23 +272,16 @@ export function saveHostConfigEntry(
 }
 
 /**
- * Parse `setup` arguments into a profile patch. Accepts `key=value` tokens (backend / shell /
- * remoteCwd / pathMap / sshArgs / powershell) plus one legacy bare token (= remoteCwd).
- * Returns `{ patch }` on success or `{ error }` with an actionable message; never throws.
+ * Parse `setup` arguments into a profile patch: strictly `key=value` tokens (backend / shell /
+ * remoteCwd / pathMap / sshArgs / powershell). Returns `{ patch }` on success or `{ error }` with
+ * an actionable message; never throws.
  */
 export function parseProfilePatch(args: string[]): { patch?: HostFileConfig; error?: string } {
 	const patch: HostFileConfig = {};
 	let hasField = false;
 	for (const tok of args) {
 		const eq = tok.indexOf("=");
-		if (eq === -1) {
-			// Legacy positional form: `setup <alias> <remoteCwd>` — one bare token = remoteCwd.
-			if (patch.remoteCwd !== undefined) return { error: `got two bare paths ("${tok}") — use remoteCwd=… for clarity` };
-			patch.remoteCwd = tok;
-			hasField = true;
-			continue;
-		}
-		if (eq === 0) return { error: `empty key in "${tok}"` };
+		if (eq <= 0) return { error: `"${tok}" — expected key=value (backend/shell/remoteCwd/pathMap/sshArgs/powershell)` };
 		const key = tok.slice(0, eq).trim();
 		const val = tok.slice(eq + 1).trim();
 		switch (key) {
