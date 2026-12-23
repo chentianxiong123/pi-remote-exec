@@ -60,6 +60,22 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 
 默认（未设 `PI_REMOTE_EXEC_HOST`、未传 `--remote-exec`、未执行 `/remote-exec on`）扩展不注册任何工具，保持内置本地行为——**默认惰性、手动开启**。
 
+### 无痕提示词（把 pi 原版提示词的机器输入换成 B 的）
+
+不新增 section、不改措辞——只把 pi 原版 `buildSystemPromptSections()` 里「从本机派生」的输入，用 SSH 从 B 取回等价物，通过 `before_agent_start` 修改 `event.systemPromptOptions` 的**原版字段**：
+
+| 原版字段 / section | 来源（改为 B） | 实现 |
+|---|---|---|
+| `cwd` → `<cwd>` | pathMap 后的远端会话 cwd | `opts.cwd = mapPath(...)` |
+| `contextFiles` → `<project_context>` | 按 pi 原版规则在 B 上找 AGENTS.override.md / AGENTS.md / AGENTS.MD / CLAUDE.md / CLAUDE.MD（B 的 agent dir 全局 + 从 cwd 向上，外层→内层），内容与 B 路径原样带回 | `src/remote-profile.ts` |
+| `skills` → `<skills>` | 按 pi 原版 skills 发现规则在 B 上找（`$AGENT_DIR/skills`、`~/.agents/skills`、`<cwd>/.pi/skills`、`<cwd>/.agents/skills`；目录含 SKILL.md 即视为 skill root 不再递归；frontmatter 解析复用 pi 的 `parseFrontmatter`），`<location>` 是 B 路径 | 同上 |
+| `docs` / `rules` / `tools` / `model` | 原样不动 | 工具工厂保证逐字节一致；`PI_*` 已转发 |
+
+- 采集时机：激活时（`/remote-exec on` / `--remote-exec` / env）走一次 SSH 拉取 profile；`before_agent_start` 里按当前会话 cwd 校验/懒取；失败则降级不覆盖并警告。
+- 尊重 pi 自己的开关：`--no-context-files`（`-nc`）时不注入远端 context，`--no-skills`（`-ns`）时不注入远端 skills。
+- 效果（真实 pi 端到端断言）：prompt 里 `<cwd>` = 映射后的 B 路径、`<project_context path="B/...">` 是 B 的 AGENTS.md、`<skills>` 是 B 的 skill 且 location 是 B 路径、A 的 skills/全局 AGENTS.md 不出现；工具仍落到 B。
+- 双后端支持：POSIX（base64 行协议）与 PowerShell（同一行协议）。
+
 ### 环境变量政策（只在明确契约上转发，绝不透传 A 的 env）
 
 - **B 自己的登录环境是权威**：远端命令天然继承 sshd 登录 shell 的环境（`PATH`/`HOME`/`USER`/`LANG`/`TMPDIR`…都是 B 的）。不探测、不枚举、不镜像 A 的 env。
@@ -183,6 +199,7 @@ pi 的 `codemode` 工具把模型写的 JS 跑在**本地 QuickJS 沙盒**里，
 - [x] **grep 远端化**（execute 覆盖，保持元数据零漂移）：远端 `rg --json` + pi 同款解析/格式化；POSIX（流式 + 提前 kill）与 PowerShell（`& rg @a`）双后端均可用；文件检查 53 项 + 扩展检查 64 项双后端全绿
 - [x] **自动发现加载验证**：扩展拷进 `<agent-dir>/extensions/pi-remote-exec/`（package.json manifest），pi 不传 `-e` 自动加载并远端执行成功（场景 ③）
 - [x] **手动开关**：默认惰性；`/remote-exec on <host> / off / status` 运行时切换（RPC 实测真实 pi 进程内生效）；`--remote-exec <host>` CLI flag（真实 pi 实测）；`off` 恢复本地工具；env 选项在 flag/command 提供 host 时仍生效
+- [x] **无痕提示词回灌**：激活时 SSH 采集 B 的 cwd/AGENTS.md/skills（按 pi 原版规则）→ `before_agent_start` 覆盖原版 `systemPromptOptions.cwd/contextFiles/skills`，不造新 section；profile 测试 14 项双后端 + e2e 42 项（真实 pi prompt 断言）全绿
 - [ ] **M3** 真机 Windows 验收、持久 helper 协议
 - [x] **真实 pi 进程端到端验收**：mock LLM + `pi --print --mode json` 驱动 bash/write/read 三个工具调用经扩展落到 alpine musl 容器 B；输出含容器 hostname，ssh 影子校验 B 上文件落盘（9 项检查）
 - [x] **codemode 远端验证**：`--tools +codemode` + mock LLM，quickjs 脚本内 `tools.write/read/bash` 全部落到 B（9 项检查）；**无需改 codemode**（它经 pi 工具注册表调工具）
@@ -195,6 +212,7 @@ npm install          # 仅装 typescript / @types/node（运行期零依赖）
 npm run typecheck    # tsc --noEmit
 npm run smoke        # bash 工具远端冒烟测试（含 abort / ControlMaster 关闭）
 npm run smoke:config # 纯单元测试：env 配置解析与引号分词
+npm run smoke:profile -- root@localhost 2222  # 远端 prompt 输入采集（AGENTS.md/skills，B 路径）
 npm run smoke:file   # read/write/edit/ls/find/grep 端到端冒烟（走 pi 真实工具定义）
 npm run smoke:ext    # 扩展注册 + 零感知元数据一致性检查 + 端到端执行
 npm run smoke:e2e -- root@localhost 2222   # 真实 pi 进程（--print + mock LLM）端到端：bash/write/read 落到 B

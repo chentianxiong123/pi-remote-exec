@@ -165,6 +165,7 @@ async function runPi(
 	extraArgs: string[],
 	extensionMode: ExtensionMode = "flag",
 	noHostEnv = false,
+	withResources = false,
 ): Promise<{ result: RunResult; requests: any[] }> {
 	const llm = await startMockLlm(scenario, marker);
 	const agentDir = mkdtempSync(join(tmpdir(), "pire-e2e-agent-"));
@@ -215,8 +216,7 @@ async function runPi(
 				"json",
 				"--print",
 				"--no-session",
-				"--no-context-files",
-				"--no-skills",
+				...(withResources ? [] : ["--no-context-files", "--no-skills"]),
 				"--no-prompt-templates",
 				"--no-mcp",
 				"--thinking",
@@ -486,6 +486,41 @@ async function main() {
 		expect(rpc.code === 0, "rpc pi exited cleanly on stdin EOF", `code=${rpc.code} stderr=${rpc.stderr.slice(-600)}`);
 	} finally {
 		rmSync(rpc.agentDir, { recursive: true, force: true });
+	}
+
+	console.log(`\n=== scenario 6: no-trace prompt — remote cwd / AGENTS.md / skills fetched via ssh ===`);
+	sshcRun(`rm -rf ${E2E_DIR} && mkdir -p ${E2E_DIR}/.pi/skills/demo-skill`);
+	sshcRun(`printf 'REMOTE_AGENTS_MARKER_XYZ\\n' > ${E2E_DIR}/AGENTS.md`);
+	sshcRun(
+		`printf '%s\\n' '---' 'name: remote-demo-skill' 'description: REMOTE_SKILL_DESC_XYZ' '---' 'body' > ${E2E_DIR}/.pi/skills/demo-skill/SKILL.md`,
+	);
+	const promptMarker = `PIREMOTE_PROMPT_${Date.now()}`;
+	const promptRun = await runPi("rpc", promptMarker, [], "flag", false, true);
+	try {
+		const body = promptRun.requests[0];
+		const sysMsg = (body?.messages ?? []).find((m: any) => m.role === "system" || m.role === "developer");
+		const sysText = typeof sysMsg?.content === "string" ? sysMsg.content : JSON.stringify(sysMsg?.content ?? "");
+		const promptToolText = extractToolResults(promptRun.result.stdout).join("\n");
+		expect(promptRun.result.code === 0, "pi --print (prompt no-trace) exited 0", `code=${promptRun.result.code} stderr=${promptRun.result.stderr.slice(-800)}`);
+		expect(sysText.includes(`<cwd>\n${E2E_DIR}\n</cwd>`), "<cwd> is the mapped remote cwd", sysText.slice(0, 600));
+		expect(!sysText.includes(`<cwd>\n${process.cwd()}`), "<cwd> no longer shows A's cwd", sysText.slice(0, 600));
+		expect(
+			sysText.includes("REMOTE_AGENTS_MARKER_XYZ") && sysText.includes(`<project_instructions path="${E2E_DIR}/AGENTS.md">`),
+			"<project_context> carries B's AGENTS.md with B path",
+			sysText.slice(-1200),
+		);
+		expect(
+			sysText.includes("remote-demo-skill") &&
+				sysText.includes("REMOTE_SKILL_DESC_XYZ") &&
+				sysText.includes(`<location>${E2E_DIR}/.pi/skills/demo-skill/SKILL.md</location>`),
+			"<skills> carries B's skill with B location",
+			sysText.slice(-1200),
+		);
+		expect(!sysText.includes("pi-goal-writer"), "A's skills are not leaked into the prompt", sysText.slice(-1200));
+		expect(promptToolText.includes(promptMarker), "tools still execute remotely under the no-trace prompt", promptToolText);
+		expect(Boolean(remoteHostname) && promptToolText.includes(remoteHostname), "no-trace run still lands on machine B", `hn=${remoteHostname} toolText=${promptToolText}`);
+	} finally {
+		rmSync(promptRun.result.agentDir, { recursive: true, force: true });
 	}
 
 	console.log(`\nALL PI E2E INTEGRATION TESTS PASSED (${passed} checks)`);

@@ -47,6 +47,7 @@ import {
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
 import { createRemoteGrepDefinition } from "./remote-grep.ts";
+import { fetchRemoteProfile, mapSessionCwd, type RemoteProfile } from "./remote-profile.ts";
 import {
 	closeControlMaster,
 	createRemoteBashOperations,
@@ -91,6 +92,25 @@ function usageError(message: string): string {
 
 export default function (pi: ExtensionAPI) {
 	let activeConfig: RemoteExecConfig | null = null;
+	let remoteProfile: { mappedCwd: string; profile: RemoteProfile } | null = null;
+
+	// Respect pi's own CLI switches: if the user disabled context files / skills, the remote
+	// profile must not inject them either (pi on B would behave the same way).
+	const contextFilesDisabled = () =>
+		process.argv.some((arg) => arg === "--no-context-files" || arg === "-nc");
+	const skillsDisabled = () => process.argv.some((arg) => arg === "--no-skills" || arg === "-ns");
+
+	/** Fetch pi's original prompt inputs from B (cwd walk for AGENTS/CLAUDE, skills discovery). */
+	const ensureProfile = async (config: RemoteExecConfig, mappedCwd: string): Promise<boolean> => {
+		try {
+			const profile = await fetchRemoteProfile(config, mappedCwd);
+			remoteProfile = { mappedCwd, profile };
+			return true;
+		} catch {
+			remoteProfile = null;
+			return false;
+		}
+	};
 
 	pi.registerFlag("remote-exec", {
 		description: "Start with pi-remote-exec active for this SSH host (e.g. user@host)",
@@ -118,6 +138,14 @@ export default function (pi: ExtensionAPI) {
 	const activate = async (config: RemoteExecConfig, cwd: string, ctx: any) => {
 		registerRemoteTools(pi, config, cwd);
 		activeConfig = config;
+		remoteProfile = null;
+		const ok = await ensureProfile(config, mapSessionCwd(config, cwd));
+		if (!ok) {
+			ctx.ui.notify(
+				"pi-remote-exec: could not fetch remote prompt inputs (cwd/AGENTS.md/skills) — prompt falls back to local inputs.",
+				"warning",
+			);
+		}
 		await notifyReport(config, ctx);
 	};
 
@@ -129,6 +157,7 @@ export default function (pi: ExtensionAPI) {
 		const old = activeConfig;
 		registerLocalTools(pi, cwd);
 		activeConfig = null;
+		remoteProfile = null;
 		await closeControlMaster(old);
 		ctx.ui.notify(`pi-remote-exec: OFF — tools are local again (was ${old.host}).`, "info");
 	};
@@ -188,6 +217,24 @@ export default function (pi: ExtensionAPI) {
 		if (!host) return; // inert by default — use /remote-exec on, --remote-exec, or PI_REMOTE_EXEC_HOST
 		const config: RemoteExecConfig = { ...loadOptions(process.env), host };
 		await activate(config, ctx?.cwd || process.cwd(), ctx);
+	});
+
+	// No-trace prompt: replace the machine-dependent inputs of pi's OWN prompt builder with the
+	// values fetched from B. No new sections, no rewording — only cwd / contextFiles / skills.
+	pi.on("before_agent_start", async (event: any, ctx: any) => {
+		if (!activeConfig) return;
+		const opts = event?.systemPromptOptions;
+		if (!opts) return;
+		const sessionCwd: string = opts.cwd || ctx?.cwd || process.cwd();
+		const mappedCwd = mapSessionCwd(activeConfig, sessionCwd);
+		if (!remoteProfile || remoteProfile.mappedCwd !== mappedCwd) {
+			await ensureProfile(activeConfig, mappedCwd);
+		}
+		opts.cwd = mappedCwd;
+		if (remoteProfile) {
+			if (!contextFilesDisabled()) opts.contextFiles = remoteProfile.profile.contextFiles;
+			if (!skillsDisabled()) opts.skills = remoteProfile.profile.skills;
+		}
 	});
 
 	pi.on("session_shutdown", async () => {
