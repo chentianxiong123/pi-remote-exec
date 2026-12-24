@@ -320,7 +320,7 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - [x] **只读实测**（meilan-phone1 / 192.168.31.213，全程零写入）：23/23 通过，并修复 POSIX readdir 缺失 ENOENT 码
 - [x] **codemode 无需改代码即可远端**：QuickJS 沙箱内 `tools.bash/read/write` 所有实际动作落到 B
 - [x] **macOS 验收（Darwin 24 / macOS 15 / zsh 登录 shell / bash 3.2）**：readonly 22 ✓、remote-ops ✓、file 54 ✓（无 rg 跳 grep）、profile 14 ✓、mcp 33+1skip ✓、ext 105 ✓、e2e 48 ✓。发现并修两个 zsh 兼容 bug：① `for n in $CAND`（zsh 不对未引号变量做词切分）→ 改成字面量列表；② zsh 默认 `nomatch`，未匹配 glob 报错终止脚本 → 数据面脚本统一改走 `sh -c '<script>'`（runPosixScript），不再依赖登录 shell 方言
-- [x] **更多真实目标验收**：laptop（本机）、redmi-debian（手机上 proot Debian）、huawei-debian3（手机上 proot Debian）— readonly 22 全绿；file 62（redmi-debian）/ 52（huawei-debian3 无 rg 跳 grep）；能力探测也改走 `sh -c`（探测不再受登录 shell 方言影响）
+- [x] **更多真实目标验收**：laptop（本机）、redmi-debian（手机上 proot Debian）、huawei-debian3（手机上 proot Debian）— readonly 22 全绿；file 62（redmi-debian）/ 52（huawei-debian3 无 rg 跳 grep）；profile 14 ✓、mcp 37 ✓、ext 105 ✓、e2e 48 ✓（两台 proot 均过）；能力探测也改走 `sh -c`（探测不再受登录 shell 方言影响）
 
 ## 开发与测试
 
