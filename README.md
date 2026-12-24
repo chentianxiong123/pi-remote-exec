@@ -89,8 +89,11 @@ pi.registerTool(bash);   // 同名注册 → 整体顶掉内置 bash
 pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {onData, signal, timeout})
                                                       │  (本扩展的远端实现)
                                                       ▼
-                                     ssh <host> "<远端包装脚本>"
-                                                      │  stdout/stderr 流式 → onData
+                            remoteCommand(config, script)  ← 传输层抽象
+                        ┌───────────────────────┴───────────────────────┐
+              ssh <host> "<脚本>"                          adb -s <serial> shell "<脚本>"
+                        │                                        │
+                        └────────────── stdout/stderr 流式 → onData ──┘
                                                       ▼
                                           { exitCode } 回传 pi 内置逻辑
 ```
@@ -188,6 +191,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 | Alpine / musl（busybox） | POSIX 原语，有无 bash 都通过 | 同上；装 bash 后自动升级（`apk add bash`） |
 | Windows（PowerShell） | PowerShell `-EncodedCommand` + .NET API（零依赖，系统自带 5.1 即可） | 自动探测 Git Bash（标准安装路径 + PATH，**排除 WSL 启动器**）；命令经 PowerShell `-EncodedCommand` 包装（cmd 登录 shell 完全不碰） |
 | Windows（无任何 POSIX shell） | PowerShell 后端正常 | 抛清晰指引错误（装 Git Bash / WSL 或设 shell），绝不吐 GBK 乱码 |
+| Android（adb 传输，无 sshd） | POSIX 原语（`sh -c` + toybox/coreutils） | 同 POSIX 行；无 bash 时回落 `/bin/sh`；图像嗅探无 `head -c` 时回落 `dd bs=1 count=N` |
 
 - 能力探测在首次调用时跑一次并缓存：`uname -s` / `$SHELL` / `command -v bash` / `command -v rg` / `head -c`（adb 车道也走同一探针）；Windows 侧走 PowerShell 标记探针。
 - **传输层可换**：`transport=ssh`（默认）或 `transport=adb`（`adb -s <serial> shell <script>`，无 ControlMaster/BatchMode；其余一切——工具定义、脚本、后端、env 政策、无痕提示词——与 ssh 车道完全一致，agent 无感）。`grep` 需要 `rg`；图像嗅探需要 `head -c`，老 Android toolbox 无 `head -c` 时自动回落 `dd bs=1 count=N`。
