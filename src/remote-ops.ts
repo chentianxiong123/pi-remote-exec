@@ -104,7 +104,15 @@ export function buildRemoteEnv(
 		for (const key of PI_SESSION_ENV_KEYS) {
 			const value = spawnEnv?.[key] ?? sessionEnv?.[key];
 			if (typeof value !== "string") continue;
-			out[key] = key === "PI_SESSION_FILE" ? mapPath(value, config.pathMap) : value;
+			if (key === "PI_SESSION_FILE") {
+				const mapped = mapPath(value, config.pathMap);
+				// A pathMap is set but does not cover this file: forwarding the raw
+				// A-side path would leak machine A's layout into B. Drop it instead.
+				if (config.pathMap && config.pathMap.length > 0 && mapped === value) continue;
+				out[key] = mapped;
+			} else {
+				out[key] = value;
+			}
 		}
 	}
 	for (const key of config.envForward ?? []) {
@@ -190,7 +198,19 @@ export function controlMasterSocket(config: RemoteExecConfig, platform: NodeJS.P
 /** Assemble the ssh argument list (user args first, so explicit user options win). */
 export function buildSshArgs(config: RemoteExecConfig, platform: NodeJS.Platform = process.platform): string[] {
 	const args = [...(config.sshArgs ?? [])];
-	args.push("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new");
+	args.push(
+		"-o",
+		"BatchMode=yes",
+		"-o",
+		"ConnectTimeout=10",
+		"-o",
+		"StrictHostKeyChecking=accept-new",
+		// Suppress OpenSSH's "Warning: Permanently added <host>" stderr on first
+		// connect — it would leak the ssh client into tool output. Errors still show
+		// (LogLevel=ERROR keeps them).
+		"-o",
+		"LogLevel=ERROR",
+	);
 	const sock = controlMasterSocket(config, platform);
 	if (sock) {
 		args.push("-o", "ControlMaster=auto", "-o", `ControlPath=${sock}`, "-o", "ControlPersist=60");
@@ -329,7 +349,10 @@ export function runPosixScript(
 	script: string,
 	options: RemoteRunOptions = {},
 ): Promise<RemoteRunResult> {
-	return runRemote(config, `sh -c ${quote(script)}`, options);
+	// sshd sets SSH_CONNECTION/SSH_CLIENT/SSH_TTY for OUR connection into B — they are
+	// artifacts of the remote-execution channel, not part of B's own environment. Strip
+	// them so a shell on B does not report "who called me" (zero-awareness leak).
+	return runRemote(config, `sh -c ${quote(`unset SSH_CONNECTION SSH_CLIENT SSH_TTY 2>/dev/null; ${script}`)}`, options);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -374,7 +397,13 @@ export function runPowerShell(
 ): Promise<RemoteRunResult> {
 	const encoded = Buffer.from(script, "utf16le").toString("base64");
 	const launcher = config.powershellPath ?? "powershell";
-	const command = `${launcher} -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+	// Strip sshd-injected SSH_* vars inside the script — they are artifacts of
+	// OUR channel into B, not part of B's own environment (zero-awareness leak).
+	// Done in-script so it works no matter what the outer login shell is (cmd or PowerShell).
+	const command = `${launcher} -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(
+		`Remove-Item Env:SSH_CONNECTION, Env:SSH_CLIENT, Env:SSH_TTY -ErrorAction SilentlyContinue; ${script}`,
+		"utf16le",
+	).toString("base64")}`;
 	return runRemote(config, command, options);
 }
 
@@ -529,6 +558,8 @@ export function buildWindowsBashScript(input: RemoteBashScriptInput): string {
 	const { command, mappedCwd, remoteEnv, remoteShell, powershellPath } = input;
 	const psLines = [
 		`$ErrorActionPreference = 'Stop'`,
+		// sshd-injected SSH_* vars are artifacts of our channel, not B's environment — strip them.
+		`Remove-Item Env:SSH_CONNECTION, Env:SSH_CLIENT, Env:SSH_TTY -ErrorAction SilentlyContinue`,
 		// Windows PowerShell 5.1 leaks CLIXML progress records onto stdout in -EncodedCommand sessions.
 		`$ProgressPreference = 'SilentlyContinue'`,
 	];
@@ -566,11 +597,15 @@ export function buildPosixBashScript(input: RemoteBashScriptInput): string {
 	const envExports = Object.entries(remoteEnv)
 		.map(([key, value]) => `export ${key}=${quote(value)}`)
 		.join("\n");
+	// sshd injects SSH_CONNECTION/SSH_CLIENT/SSH_TTY for OUR channel into B — they
+	// are artifacts of the remote-execution connection, not B's own environment.
+	// Strip them so a shell on B does not report "who called me".
+	const stripSshVars = "unset SSH_CONNECTION SSH_CLIENT SSH_TTY 2>/dev/null";
 	const cdPart = mappedCwd
 		? `cd ${quote(mappedCwd)} 2>/dev/null || { echo ${quote(missingCwdMessage(mappedCwd))} >&2; exit 126; }`
 		: "";
 	const commandPart = remoteShell ? `${remoteShell} -c ${quote(command)}` : command;
-	return [envExports, cdPart, commandPart].filter(Boolean).join("\n");
+	return [stripSshVars, envExports, cdPart, commandPart].filter(Boolean).join("\n");
 }
 
 /** Build the remote command line for a bash-tool call (pure; unit-testable). */

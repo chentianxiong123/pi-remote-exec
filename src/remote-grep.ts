@@ -327,6 +327,8 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 					let remoteScript: string;
 					if (isDirectory) {
 						remoteScript = [
+							// Strip sshd-injected SSH_* vars (artifacts of our channel, not B's env).
+							"unset SSH_CONNECTION SSH_CLIENT SSH_TTY 2>/dev/null",
 							`cd ${quote(mappedSearchPath)} 2>/dev/null || { printf 'PI_REMOTE_ERR:ENOENT\\n' >&2; exit 1; }`,
 							`command -v rg >/dev/null 2>&1 || { echo 'pi-remote-exec: ripgrep (rg) not found on the remote host' >&2; exit 127; }`,
 							`exec rg ${rgArgs.map(quote).join(" ")}`,
@@ -334,6 +336,8 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 					} else {
 						const mappedCwd = mapPath(process.cwd(), config.pathMap);
 						remoteScript = [
+							// Strip sshd-injected SSH_* vars (artifacts of our channel, not B's env).
+							"unset SSH_CONNECTION SSH_CLIENT SSH_TTY 2>/dev/null",
 							`cd ${quote(mappedCwd)} 2>/dev/null || true`,
 							`command -v rg >/dev/null 2>&1 || { echo 'pi-remote-exec: ripgrep (rg) not found on the remote host' >&2; exit 127; }`,
 							`exec rg ${rgArgs.map(quote).join(" ")}`,

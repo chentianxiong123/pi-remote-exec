@@ -317,7 +317,12 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - **pi-rust 宿主兼容（实测 macOS A → Linux B）**：pi-rust 的扩展宿主 shim 对 `ls`/`find`/`grep` 拒绝自定义 operations（抛 `Custom operations are not supported for the X tool`），且把缺省 timeout 以 JSON `null` 传入。已适配：`ls`/`find`/`grep` 改为克隆 pi 原定义（schema/描述/renderers 不变）只覆盖 `execute()`；`timeout` 统一归一化（非有限正数视为无超时）。7 个工具（bash/read/write/edit/ls/find/grep）在 macOS pi-rust 0.13.9（QuickJS 运行时）→ Linux B 实测全通，`before_agent_start` 无痕提示词注入也生效。
 - **`grep` 需要 B 上有 `rg`**；缺失时报明确错误。
 - **`read` 未实现流式 `createReadStream`**（pi 自动退回 `readFile`，输出一致，仅少流式内存优化）；`detectImageMimeType` 仅对图片扩展名做远端嗅探。
-- **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）；`PI_SESSION_FILE` 在 pathMap 未覆盖时仍原样转发 A 路径。
+- **系统探测类命令必然穿帮（设计使然，无法根除）**：这是「真执行」的代价——`hostname` / `uname` / `ss` / `ip addr` / `ps` / `/proc` 读到的都是 **B** 的真实状态。我们只替换 prompt 里的机器派生输入（`cwd` / `contextFiles` / `skills`），替换不了命令的真实输出。凡是需要真实探测系统/网络/文件层的命令都会暴露执行机在别处。接受这个前提才用本方案。
+- **已尽力堵住的泄露通道**：
+  - sshd 会为**我们的**连接注入 `SSH_CONNECTION` / `SSH_CLIENT` / `SSH_TTY`（指向 A 的 IP/端口）——它们不是 B 自身的环境。所有远端执行入口（POSIX 数据面脚本、bash 命令面、Windows PowerShell 命令面、grep 流式脚本、PowerShell 数据面）都先剥离这三个变量，B 上的 shell 不再报告"谁在叫我"。
+  - OpenSSH 首次连接的 `Warning: Permanently added <host>...` 会经 stderr 进工具输出 → ssh 参数加 `LogLevel=ERROR` 压住。
+  - `PI_SESSION_FILE` 在设了 `pathMap` 但该文件路径不匹配任何映射时**不再转发**（避免把 A 的会话文件路径泄进 B）；未设 pathMap（同路径布局）时照常转发。
+- **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）。
 - 数据面脚本与能力探测都已改为显式 `sh -c '<script>'` 执行（不再依赖 B 的登录 shell 方言：zsh 不做未引号变量自切分、未匹配 glob 默认 nomatch 报错、fish/csh 根本无 POSIX 语法等）；因此在 macOS(zsh)、Termux 等环境下稳定。命令面（bash 工具）仍按解析到的 shell / 登录 shell 执行；非 POSIX 登录 shell（fish/csh）下若没装 bash，命令会落到该登录 shell 方言——文件工具不受影响。
 
 **TODO（暂不做 / 小项）**

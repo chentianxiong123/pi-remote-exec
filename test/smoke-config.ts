@@ -233,7 +233,13 @@ console.log("\n=== command-plane script builders (pure) ===");
 	expect(posix.includes(`bash -c '${cmd}'`), "posix: command single-quoted for shell -c (double quotes preserved)", posix);
 
 	const posixLogin = buildRemoteBashScript({ command: "echo hi", mappedCwd: "", remoteEnv: {}, backend: "posix" });
-	expect(posixLogin === "echo hi", "posix without shell/cwd passes command to login shell", posixLogin);
+	// The command plane strips sshd-injected SSH_* vars before handing the command
+	// to the login shell, so the script is the unset line + the raw command.
+	expect(
+		posixLogin === "unset SSH_CONNECTION SSH_CLIENT SSH_TTY 2>/dev/null\necho hi",
+		"posix without shell/cwd passes command to login shell (SSH_* stripped first)",
+		posixLogin,
+	);
 
 	const winCmd = `echo "double quote test"; echo "it's"; echo "sub=$(echo inner)"; echo after`;
 	const win = buildRemoteBashScript({
