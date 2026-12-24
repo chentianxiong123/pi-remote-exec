@@ -17,6 +17,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 - [快速开始](#快速开始)
 - [目标管理器：一个词切换机器](#目标管理器一个词切换机器)
 - [适配矩阵（每台 B 自动适配，零配置）](#适配矩阵每台-b-自动适配零配置)
+- [pi-rust 兼容](#pi-rust-兼容)
 - [配置](#配置)
 - [无痕提示词（把 prompt 的机器输入换成 B 的）](#无痕提示词把-prompt-的机器输入换成-b-的)
 - [MCP 远端化](#mcp-远端化)
@@ -174,6 +175,28 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 - 手动覆盖：全局 env（`PI_REMOTE_EXEC_SHELL` / `_BACKEND` / `_POWERSHELL`）或按机器的档案字段。
 - **为什么 Windows 命令面要 Git Bash**：bash 工具的输入是 bash 语言，只有 POSIX shell 能解释；PowerShell 不能执行 bash 语法（不翻译、不伪造）。这跟 pi 自己在 Windows 上的做法一致（pi 的默认 `bash` 工具在 Windows 上同样解析到 Git Bash）。要 PowerShell 语义的话，可在 bash 里嵌套 `powershell -Command …`，或看 [TODO](#已知边界与-todo)（独立 `powershell` 工具，暂不做）。
 - **跨平台（A 侧 = pi 所在机器）**：A 侧是纯 Node（`spawn("ssh", args)` 数组、无本地 shell、`os.tmpdir()`）——Linux / macOS / WSL 已验证；**Windows A**：代码已适配——`win32` 自动禁用 ControlMaster（Win32 OpenSSH 不支持 mux；用户 `sshArgs` 显式设了仍尊重）、`PI_REMOTE_EXEC_SSH_BIN` 可指定 ssh.exe、`mapPath` 支持 `C:\...` 前缀；真机验证待做（见 TODO）。B 侧与 A 平台无关（能力探测）。
+
+---
+
+## pi-rust 兼容
+
+本扩展可以作为 **pi-rust**（Rust 版 pi，扩展跑在内嵌 QuickJS + Node 内建模块上，不需要 Node）的 A 侧扩展加载，方法与 JS pi 相同：放到 `~/.pi/agent/extensions/pi-remote-exec.ts`（或 `pi -e <repo>/src/index.ts`）。
+
+**已实测**（macOS x86_64，pi-rust **0.13.9**，A → Linux B）：
+- 7 个工具（`bash` / `read` / `write` / `edit` + opt-in 的 `ls` / `find` / `grep`）全部远端执行成功
+- `before_agent_start` 无痕提示词注入生效（`<cwd>`、`<project_context>`、`<skills>` 来自 B）
+- `pi extensions list` 自动发现 `~/.pi/agent/extensions/*.ts`
+- 实测命令链：`pi --remote-exec <host>` / `--tools +ls,+find,+grep` / TUI `/remote-exec on <host>` 均可用
+
+为兼容 pi-rust 的扩展宿主 shim（`host/coding_agent.js`）做了两处适配：
+1. **`ls` / `find` / `grep` 不再向 pi 工厂传 `operations`**：pi-rust shim 对这三个工具抛 `Custom operations are not supported for the X tool`（它只在 `read/write/edit/bash/powershell` 上转发自定义 operations）。改为克隆 pi 原定义（schema / 描述 / renderers 仍逐字节一致）只覆盖 `execute()`（`grep` 本来就这样，见“怎么做到 agent 无感”）；`ls` / `find` 走 `createRemoteLsDefinition` / `createRemoteFindDefinition`，逻辑照 pi 的 ls.ts / find.ts，I/O 换成本扩展的远端 ops。
+2. **timeout 归一化**：pi-rust 把缺省 timeout 传成 JSON `null`（JS pi 传 `undefined`），旧代码会误当成 0 秒超时立刻杀 ssh 并报 `timeout:null`。现统一用 `positiveTimeout()`：只有有限正数才算超时。
+
+**注意 / 未在 pi-rust 上验证的部分**
+- **`remote-mcp`（MCP 远端化）还没在 pi-rust 上实测**：涉及 `pi.registerMcpServer` / `unregisterMcpServer` 与 `node:net` 本地隧道（`ssh -L`）。若 QuickJS 宿主在这些 API 有差异，可用 Node 后端兜底：`PI_EXTENSION_RUNTIME=node pi ...`（或 settings `extensionRuntime: "node"`）。
+- QuickJS 的限制（原生 npm addon、极少数 `crypto` 算法、部分 `Intl` 格式化、`spawnSync` 的 Buffer stdio 差异）见 pi-rust README/GAPS；本扩展不依赖这些能力。
+- pi-rust 版本可能落后于上游 JS pi（如 0.13.9 缺上游 1.10.0 的 `<model>` 系统提示段），但不影响本扩展把工具/prompt 输入换成 B 的。
+- 对照：JS pi 1.10.0 上的完整测试套件（`smoke:*` / `smoke:e2e` / `musl-suite.sh`）保持全绿。
 
 ---
 
