@@ -30,7 +30,7 @@ import { readFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { psQuote, quote, resolveBackend, runPowerShell, runRemote, type RemoteExecConfig } from "./remote-ops.ts";
+import { psQuote, quote, resolveBackend, runPosixScript, runPowerShell, type RemoteExecConfig } from "./remote-ops.ts";
 
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
@@ -96,7 +96,7 @@ export async function fetchRemoteMcpConfigs(config: RemoteExecConfig, mappedCwd:
 	const result =
 		backend === "powershell"
 			? await runPowerShell(config, psFetchScript(mappedCwd), { timeout: 30 })
-			: await runRemote(config, posixFetchScript(mappedCwd), { timeout: 30 });
+			: await runPosixScript(config, posixFetchScript(mappedCwd), { timeout: 30 });
 	if (result.exitCode !== 0) {
 		throw new Error(`pi-remote-exec: remote mcp.json fetch failed (exit ${result.exitCode})`);
 	}

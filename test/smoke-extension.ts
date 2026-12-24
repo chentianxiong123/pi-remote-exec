@@ -71,6 +71,13 @@ function makeFakePi(flags: Record<string, unknown> = {}) {
 		getFlag(name: string) {
 			return flagValues.get(name);
 		},
+		// Minimal MCP stubs: real pi always provides these; the fake must too, otherwise activating
+		// against a host whose mcp.json has non-conflicting servers reports registerMcpServer errors.
+		registerMcpServer() {},
+		unregisterMcpServer() {},
+		getMcpServers() {
+			return [];
+		},
 	} as any;
 	return { pi, registered, events, handlers, commands, declaredFlags };
 }
@@ -152,8 +159,15 @@ expect(
 	"session_start reports host/os/backend",
 	JSON.stringify(notifications),
 );
-expect(infoMsg.includes(" rg]"), "session_start reports rg availability", infoMsg);
-expect(!notifications.some((n) => n.msg.includes("ripgrep (rg) not found")), "no rg warning when rg present (localhost has rg)");
+const noRg = infoMsg.includes("no-rg]");
+expect(infoMsg.includes(noRg ? "no-rg]" : " rg]"), "session_start reports rg availability", infoMsg);
+expect(
+	noRg
+		? notifications.some((n) => n.msg.includes("ripgrep (rg) not found"))
+		: !notifications.some((n) => n.msg.includes("ripgrep (rg) not found")),
+	"rg warning matches rg availability of the target",
+	JSON.stringify(notifications),
+);
 
 console.log("=== end-to-end through the registered remote tools ===");
 const writeDef = () => main.registered.get("write")!.definition;

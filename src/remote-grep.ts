@@ -31,7 +31,7 @@ import {
 	quote,
 	resolveBackend,
 	runPowerShell,
-	runRemote,
+	runPosixScript,
 	type RemoteExecConfig,
 } from "./remote-ops.ts";
 
@@ -92,7 +92,7 @@ async function remoteIsDirectory(config: RemoteExecConfig, absolutePath: string)
 		}
 		return result.stdout.toString("utf8").trim() === "dir";
 	}
-	const result = await runRemote(
+	const result = await runPosixScript(
 		config,
 		[
 			`p=${quote(remotePath)}`,

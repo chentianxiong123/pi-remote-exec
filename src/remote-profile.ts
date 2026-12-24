@@ -11,7 +11,7 @@
  * original `event.systemPromptOptions` fields (cwd / contextFiles / skills).
  */
 import { parseFrontmatter, type Skill } from "@earendil-works/pi-coding-agent";
-import { mapPath, psQuote, quote, resolveBackend, runPowerShell, runRemote, type RemoteExecConfig } from "./remote-ops.ts";
+import { mapPath, psQuote, quote, resolveBackend, runPosixScript, runPowerShell, type RemoteExecConfig } from "./remote-ops.ts";
 
 export interface RemoteProfile {
 	/** Session cwd as it exists on B (already mapped through pathMap). */
@@ -37,9 +37,10 @@ function posixProfileScript(mappedCwd: string): string {
 	return `AGENT_DIR="\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 ENC_PATH() { printf '%s' "$1" | base64 | tr -d '\\n'; }
 ENC_FILE() { base64 < "$1" | tr -d '\\n'; }
-CAND="AGENTS.override.md AGENTS.md AGENTS.MD CLAUDE.md CLAUDE.MD"
 pick() {
-  for n in $CAND; do
+  # Literal word list (not a variable): zsh (macOS default login shell) does not word-split
+  # unquoted variables, so an unquoted $CAND list would iterate once over the whole string.
+  for n in AGENTS.override.md AGENTS.md AGENTS.MD CLAUDE.md CLAUDE.MD; do
     if [ -f "$1/$n" ]; then printf '%s' "$1/$n"; return 0; fi
   done
   return 1
@@ -201,7 +202,7 @@ export async function fetchRemoteProfile(config: RemoteExecConfig, mappedCwd: st
 	const result =
 		backend === "powershell"
 			? await runPowerShell(config, psProfileScript(mappedCwd), { timeout: 60 })
-			: await runRemote(config, posixProfileScript(mappedCwd), { timeout: 60 });
+			: await runPosixScript(config, posixProfileScript(mappedCwd), { timeout: 60 });
 	if (result.exitCode !== 0) {
 		const detail = result.stderr.trim();
 		throw new Error(`pi-remote-exec: remote profile fetch failed (exit ${result.exitCode})${detail ? `: ${detail}` : ""}`);

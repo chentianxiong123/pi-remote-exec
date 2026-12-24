@@ -285,7 +285,7 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - **`grep` 需要 B 上有 `rg`**；缺失时报明确错误。
 - **`read` 未实现流式 `createReadStream`**（pi 自动退回 `readFile`，输出一致，仅少流式内存优化）；`detectImageMimeType` 仅对图片扩展名做远端嗅探。
 - **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）；`PI_SESSION_FILE` 在 pathMap 未覆盖时仍原样转发 A 路径；A 的 `mcp.json` 服务器默认留在 A（见[边界](#边界哪些在-b哪些在-a)）。
-- 非 POSIX 登录 shell（fish/csh/tcsh）暂不适配：POSIX 脚本文本会被登录 shell 直接解析而失败（目前没有显式 `/bin/sh -c` 兜底）。
+- 数据面脚本已改为显式 `sh -c '<script>'` 执行（不再依赖 B 的登录 shell 方言：zsh 不做未引号变量自切分、未匹配 glob 默认 nomatch 报错等）；因此在 macOS(zsh)、Termux 等环境下稳定。命令面（bash 工具）仍按解析到的 shell / 登录 shell 执行；非 POSIX 登录 shell（fish/csh）下若没装 bash，命令会落到该登录 shell 方言（如 fish 不认 POSIX 语法）——文件工具不受影响。
 
 **TODO（暂不做 / 小项）**
 
@@ -323,6 +323,7 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - [x] **实测问题修复 + musl 全量回归**：PS 5.1 引号吞命令（改临时文件）、错误路径显示 B 侧、Windows 绝对路径解包；alpine 容器 file 57（有/无 bash 均绿）、remote-ops ✓、profile 14 ✓、mcp 33+1skip、ext 105 ✓、e2e 48 ✓
 - [x] **只读实测**（meilan-phone1 / 192.168.31.213，全程零写入）：23/23 通过，并修复 POSIX readdir 缺失 ENOENT 码
 - [x] **codemode 无需改代码即可远端**：QuickJS 沙箱内 `tools.bash/read/write` 所有实际动作落到 B
+- [x] **macOS 验收（Darwin 24 / macOS 15 / zsh 登录 shell / bash 3.2）**：readonly 22 ✓、remote-ops ✓、file 51 ✓（无 rg 跳 grep）、profile 14 ✓、mcp 33+1skip ✓、ext 105 ✓、e2e 48 ✓。发现并修两个 zsh 兼容 bug：① `for n in $CAND`（zsh 不对未引号变量做词切分）→ 改成字面量列表；② zsh 默认 `nomatch`，未匹配 glob 报错终止脚本 → 数据面脚本统一改走 `sh -c '<script>'`（runPosixScript），不再依赖登录 shell 方言
 
 ## 开发与测试
 
@@ -346,7 +347,7 @@ bash test/musl-suite.sh 2222   # 起 alpine:3.20 容器 → 跑全量（有 bash
 
 `test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 7 个场景：① `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；⑦ MCP——B 的 `mcp.json` 服务器被注册且 `mcp__*` 工具调用真正落 B。断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
 
-**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装）✓；file 61（localhost POSIX/pwsh）、59（musl root 跳 EACCES 2 项）、51（Termux 无 rg 跳 grep）；readonly 22（localhost / musl / Termux）；config 69；ssh-config 20；profile 14；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器）。双后端 / musl 容器（有 bash、无 bash）/ Termux 全绿。
+**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装）✓；file 61（localhost POSIX/pwsh）、59（musl root 跳 EACCES 2 项）、51（Termux / macOS 无 rg 跳 grep）；readonly 22（localhost / musl / Termux / macOS）；config 69；ssh-config 20；profile 14（含 macOS zsh）；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器、macOS）。双后端 / musl 容器（有 bash、无 bash）/ Termux / macOS 全绿。
 
 ---
 

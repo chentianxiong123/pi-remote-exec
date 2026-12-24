@@ -22,7 +22,7 @@ import {
 	quote,
 	resolveBackend,
 	runPowerShell,
-	runRemote,
+	runPosixScript,
 	type RemoteExecConfig,
 	type RemoteRunResult,
 } from "./remote-ops.ts";
@@ -96,21 +96,21 @@ function posixWriteScript(remotePath: string): string {
 
 async function posixAccess(config: RemoteExecConfig, absolutePath: string, needWrite: boolean): Promise<void> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
-	const result = await runRemote(config, posixAccessScript(remotePath, needWrite), { timeout: FILE_OP_TIMEOUT });
+	const result = await runPosixScript(config, posixAccessScript(remotePath, needWrite), { timeout: FILE_OP_TIMEOUT });
 	// Report the B-side (mapped) path — never leak A's path layout in tool errors.
 	throwIfFailed(result, "access", remotePath);
 }
 
 async function posixReadFile(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
-	const result = await runRemote(config, posixReadScript(remotePath), { timeout: FILE_OP_TIMEOUT });
+	const result = await runPosixScript(config, posixReadScript(remotePath), { timeout: FILE_OP_TIMEOUT });
 	throwIfFailed(result, "open", remotePath);
 	return result.stdout;
 }
 
 async function posixWriteFile(config: RemoteExecConfig, absolutePath: string, content: string): Promise<void> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
-	const result = await runRemote(config, posixWriteScript(remotePath), {
+	const result = await runPosixScript(config, posixWriteScript(remotePath), {
 		stdin: Buffer.from(content, "utf8"),
 		timeout: FILE_OP_TIMEOUT,
 	});
@@ -217,7 +217,7 @@ const SNIFF_BYTES = 4100;
 
 async function posixSniffHead(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
-	const result = await runRemote(
+	const result = await runPosixScript(
 		config,
 		[
 			`p=${quote(remotePath)}`,
@@ -298,7 +298,7 @@ export function createRemoteWriteOperations(config: RemoteExecConfig): WriteOper
 						[`$ErrorActionPreference = 'Stop'`, `try { [void][IO.Directory]::CreateDirectory(${psQuote(remoteDir)}) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`].join("\n"),
 						{ timeout: FILE_OP_TIMEOUT },
 					)
-				: await runRemote(config, `mkdir -p ${quote(remoteDir)}`, { timeout: FILE_OP_TIMEOUT });
+				: await runPosixScript(config, `mkdir -p ${quote(remoteDir)}`, { timeout: FILE_OP_TIMEOUT });
 			throwIfFailed(result, "mkdir", remoteDir);
 		},
 		writeFile: async (absolutePath, content) => {
@@ -334,7 +334,7 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 
 	const posixStat = async (absolutePath: string): Promise<boolean> => {
 		const remotePath = mapPath(absolutePath, config.pathMap);
-		const result = await runRemote(
+		const result = await runPosixScript(
 			config,
 			[
 				`p=${quote(remotePath)}`,
@@ -375,7 +375,7 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 				throwIfFailed(result, "exists", remotePath);
 				return result.stdout.toString("utf8").trim() === "YES";
 			}
-			const result = await runRemote(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
+			const result = await runPosixScript(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
 			if (result.exitCode === 0) return true;
 			if (result.exitCode === 1) return false;
 			throwIfFailed(result, "exists", remotePath);
@@ -421,7 +421,7 @@ export function createRemoteLsOperations(config: RemoteExecConfig): LsOperations
 				// Pre-check with error markers so a missing / non-directory path yields the same
 				// Node-style ENOENT / EISDIR as the PowerShell backend (ls's own error text is
 				// locale-dependent and doesn't carry a .code).
-				const result = await runRemote(
+				const result = await runPosixScript(
 					config,
 					[
 						`p=${quote(remotePath)}`,
@@ -465,7 +465,7 @@ async function remoteExists(config: RemoteExecConfig, absolutePath: string): Pro
 		throwIfFailed(result, "exists", remotePath);
 		return result.stdout.toString("utf8").trim() === "YES";
 	}
-	const result = await runRemote(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
+	const result = await runPosixScript(config, `test -e ${quote(remotePath)}`, { timeout: FILE_OP_TIMEOUT });
 	if (result.exitCode === 0) return true;
 	if (result.exitCode === 1) return false;
 	throwIfFailed(result, "exists", remotePath);
@@ -510,7 +510,7 @@ async function remoteListEntries(config: RemoteExecConfig, absolutePath: string)
 		// Unreadable subdirectories make find exit 1 while still listing the rest; like fd, skip them.
 		`find . -print 2>/dev/null || true`,
 	].join("\n");
-	const result = await runRemote(config, script, { timeout: LIST_TIMEOUT });
+	const result = await runPosixScript(config, script, { timeout: LIST_TIMEOUT });
 	throwIfFailed(result, "glob", remotePath);
 	for (const line of result.stdout.toString("utf8").split("\n")) {
 		if (!line || line === ".") continue;

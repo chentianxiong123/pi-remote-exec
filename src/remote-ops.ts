@@ -278,6 +278,23 @@ export function runRemote(config: RemoteExecConfig, script: string, options: Rem
 	});
 }
 
+/**
+ * Run a POSIX-sh data-plane script on B through `sh -c '<script>'`.
+ *
+ * ssh hands the command string to B's LOGIN shell — zsh on macOS, fish/csh elsewhere — whose
+ * dialect is not POSIX sh: zsh does not word-split unquoted variables and, by default (nomatch),
+ * aborts a script on an unmatched glob like "$dir"/*.md. All data-plane scripts are written for
+ * POSIX sh (busybox ash-compatible), so bind them explicitly to `sh` instead of relying on the
+ * login shell. The bash command plane deliberately keeps using the resolved shell / login shell.
+ */
+export function runPosixScript(
+	config: RemoteExecConfig,
+	script: string,
+	options: RemoteRunOptions = {},
+): Promise<RemoteRunResult> {
+	return runRemote(config, `sh -c ${quote(script)}`, options);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Remote capability probing
 // ---------------------------------------------------------------------------------------------
