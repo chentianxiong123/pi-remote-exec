@@ -215,3 +215,35 @@ export async function fetchRemoteProfile(config: RemoteExecConfig, mappedCwd: st
 export function mapSessionCwd(config: RemoteExecConfig, cwd: string): string {
 	return mapPath(cwd, config.pathMap);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Docs paths in the prompt (the <docs> and <codemode> sections)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * pi's OWN docs section carries absolute paths of the pi install on machine A
+ * (`getReadmePath()` / `getDocsPath()` / `getExamplesPath()`, plus the codemode
+ * extension's `docs/codemode.md`). Those are machine-derived inputs like cwd —
+ * on a remote target they point at files the model cannot reach, and reading
+ * them would (via the remote read tool) fail or leak A's layout.
+ *
+ * Two cases:
+ *  - B has pi installed and the mapped path exists → rewrite A's paths to B's.
+ *  - otherwise → drop the absolute-path lines, keeping the relative guidance
+ *    ("resolve docs/... under Additional docs ..."). We never ship docs to B:
+ *    the extension stays non-invasive on the target.
+ */
+export function rewriteDocPaths(text: string, aPaths: string[], bPaths: string[]): string {
+	let out = text;
+	for (let i = 0; i < aPaths.length; i++) {
+		if (aPaths[i] && bPaths[i]) out = out.split(aPaths[i]).join(bPaths[i]);
+	}
+	return out;
+}
+
+/** Remove the bullet/line that carries an absolute A path (used when B has no pi). */
+export function stripDocPathLines(text: string, aPaths: string[]): string {
+	const lines = text.split("\n").filter((line) => !aPaths.some((p) => p && line.includes(p)));
+	// Collapse the blank line left behind when a bullet is removed.
+	return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
