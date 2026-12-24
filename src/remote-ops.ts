@@ -25,6 +25,14 @@ function positiveTimeout(timeout: unknown): number | undefined {
 export interface RemoteExecConfig {
 	/** ssh destination, e.g. "user@host" or an ssh config alias. */
 	host: string;
+	/**
+	 * Transport to machine B: "ssh" (default) or "adb" (Android devices reached over
+	 * adb instead of an sshd). The rest of the layer is transport-agnostic: same tool
+	 * definitions, same scripts, same zero-awareness contract.
+	 */
+	transport?: "ssh" | "adb";
+	/** adb serial (e.g. "192.168.31.124:5555"). Defaults to `host` when transport is adb. */
+	adbSerial?: string;
 	/** Extra ssh args, e.g. ["-i", "/path/key", "-p", "2222"]. */
 	sshArgs?: string[];
 	/**
@@ -187,6 +195,7 @@ function userConfiguredControlMaster(sshArgs: string[] | undefined): boolean {
  * `platform` is injectable so the rule is unit-testable without a Windows machine.
  */
 export function controlMasterSocket(config: RemoteExecConfig, platform: NodeJS.Platform = process.platform): string | null {
+	if (config.transport === "adb") return null;
 	if (config.controlMaster === false) return null;
 	if (platform === "win32") return null;
 	if (userConfiguredControlMaster(config.sshArgs)) return null;
@@ -224,6 +233,7 @@ export function buildSshArgs(config: RemoteExecConfig, platform: NodeJS.Platform
  */
 export function closeControlMaster(config: RemoteExecConfig): Promise<void> {
 	const sock = controlMasterSocket(config);
+	if (config.transport === "adb") return Promise.resolve();
 	if (!sock) return Promise.resolve();
 	return new Promise<void>((resolve) => {
 		const child = spawn(
@@ -252,12 +262,29 @@ export interface RemoteRunOptions {
 }
 
 /**
+ * The program + argv that executes `script` on machine B, for the configured transport.
+ *
+ * ssh: `ssh <args> <host> <script>` (connection multiplexing, BatchMode, ...).
+ * adb: `adb -s <serial> shell <script>` — no mux, no BatchMode; the device's adbd
+ * owns the connection. Everything downstream (scripts, backends, env policy) is
+ * identical, which is what keeps the agent unaware of the transport.
+ */
+export function remoteCommand(config: RemoteExecConfig, script: string): { program: string; args: string[] } {
+	if (config.transport === "adb") {
+		const serial = config.adbSerial?.trim() || config.host;
+		return { program: "adb", args: ["-s", serial, "shell", script] };
+	}
+	return { program: sshProgram(), args: [...buildSshArgs(config), config.host, script] };
+}
+
+/**
  * Run a shell script on the remote machine and capture its stdout (bytes) and stderr (text).
  * Used by the file operations; stdout is kept binary-exact (no PTY, no transformation).
  */
 export function runRemote(config: RemoteExecConfig, script: string, options: RemoteRunOptions = {}): Promise<RemoteRunResult> {
 	return new Promise<RemoteRunResult>((resolve, reject) => {
-		const child = spawn(sshProgram(), [...buildSshArgs(config), config.host, script], {
+		const cmd = remoteCommand(config, script);
+		const child = spawn(cmd.program, cmd.args, {
 			stdio: [options.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
 		});
 
@@ -368,6 +395,13 @@ export interface RemoteCapabilities {
 	hasBash: boolean;
 	/** Whether `rg` (ripgrep) is available on the remote PATH (needed by the remote grep tool). */
 	hasRg: boolean;
+	/**
+	 * Whether `head -c` works on the remote (GNU/coreutils head, or toybox head
+	 * with -c support). When false, image sniffing falls back to `dd bs=1 count=N`
+	 * (present on Android toolbox). Only affects the optional mime sniff, never
+	 * the file operations themselves.
+	 */
+	hasHeadC: boolean;
 	/** Whether the remote answered the PowerShell marker probe. */
 	hasPowerShell: boolean;
 	/** File-operations backend chosen for this remote. */
@@ -480,6 +514,7 @@ export function probeCapabilities(config: RemoteExecConfig): Promise<RemoteCapab
 				`printf 'bash=%s\\n' "$b"`,
 				`r=$(command -v rg 2>/dev/null || true)`,
 				`printf 'rg=%s\\n' "$r"`,
+				`head -c 1 /dev/null >/dev/null 2>&1 && printf 'headc=yes\n' || printf 'headc=no\n'`,
 			].join("\n");
 			// Bind the probe to `sh` (not the login shell): fish/csh cannot parse POSIX syntax like
 			// `${SHELL:-$0}` at all, and zsh differs (no word-splitting). sh -c makes detection work
@@ -491,22 +526,23 @@ export function probeCapabilities(config: RemoteExecConfig): Promise<RemoteCapab
 			const loginShell = field("shell");
 			const hasBash = field("bash").length > 0;
 			const hasRg = field("rg").length > 0;
+			const hasHeadC = field("headc") !== "no";
 
 			if (os === "unknown") {
 				// POSIX probe produced nothing usable — likely native Windows (cmd/PowerShell).
 				const marker = await probePowerShell(config);
 				if (marker) {
-					return { os: "Windows", loginShell, hasBash, hasRg: marker.hasRg, hasPowerShell: true, backend: "powershell", gitBashPath: marker.gitBashPath };
+					return { os: "Windows", loginShell, hasBash, hasRg: marker.hasRg, hasHeadC: true, hasPowerShell: true, backend: "powershell", gitBashPath: marker.gitBashPath };
 				}
 			}
-			return { os, loginShell, hasBash, hasRg, hasPowerShell: false, backend: "posix" };
+			return { os, loginShell, hasBash, hasRg, hasHeadC, hasPowerShell: false, backend: "posix" };
 		} catch {
 			// The POSIX probe itself failed to run (e.g. Windows cmd shell rejects it).
 			const marker = await probePowerShell(config);
 			if (marker) {
-				return { os: "Windows", loginShell: "", hasBash: false, hasRg: marker.hasRg, hasPowerShell: true, backend: "powershell", gitBashPath: marker.gitBashPath };
+				return { os: "Windows", loginShell: "", hasBash: false, hasRg: marker.hasRg, hasHeadC: true, hasPowerShell: true, backend: "powershell", gitBashPath: marker.gitBashPath };
 			}
-			return { os: "unknown", loginShell: "", hasBash: false, hasRg: false, hasPowerShell: false, backend: "posix" };
+			return { os: "unknown", loginShell: "", hasBash: false, hasRg: false, hasHeadC: true, hasPowerShell: false, backend: "posix" };
 		}
 	})();
 	probeCache.set(config, promise);
@@ -651,10 +687,10 @@ export function createRemoteBashOperations(config: RemoteExecConfig, getSessionE
 				powershellPath: config.powershellPath,
 			});
 
-			const args = [...buildSshArgs(config), config.host, remoteScript];
+			const cmd = remoteCommand(config, remoteScript);
 
 			return new Promise<{ exitCode: number | null }>((resolve, reject) => {
-				const child = spawn(sshProgram(), args, { stdio: ["ignore", "pipe", "pipe"] });
+				const child = spawn(cmd.program, cmd.args, { stdio: ["ignore", "pipe", "pipe"] });
 
 				let settled = false;
 				let timedOut = false;

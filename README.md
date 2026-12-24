@@ -101,7 +101,11 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 
 ## 快速开始
 
-**B 机前提**：只需 SSH 可达（`sshd`）。有 POSIX userland（Linux/macOS/Alpine…）就用 POSIX 原语；Windows 用自带的 PowerShell；`grep` 另需 B 上有 `rg`（ripgrep 单文件二进制）。
+**B 机前提**：二选一——
+- **ssh 传输（默认）**：B 跑着 `sshd`。
+- **adb 传输**：B 是 Android 设备（`adb devices` 可见），**不需要 sshd**。`PI_REMOTE_EXEC_TRANSPORT=adb`（+ 可选 `PI_REMOTE_EXEC_ADB_SERIAL`），或档案里 `transport=adb`。
+
+有 POSIX userland（Linux/macOS/Alpine…）就用 POSIX 原语；Windows 用自带的 PowerShell；`grep` 另需 B 上有 `rg`（ripgrep 单文件二进制）。
 
 **装扩展**（几种形式都支持）：
 
@@ -127,6 +131,10 @@ pi --remote-exec win11 -c              # 续该目标的会话
 
 # 脚本 / CI
 PI_REMOTE_EXEC_HOST=win11 pi --print "..."
+
+# adb 传输（Android 设备，无 sshd）
+PI_REMOTE_EXEC_HOST=192.168.31.124:5555 PI_REMOTE_EXEC_TRANSPORT=adb pi --print "..."
+# 或建档案：/remote-exec setup phone transport=adb adbSerial=192.168.31.124:5555 remoteCwd=/sdcard/pi-work
 ```
 
 激活时会弹一条**只给用户看的**能力报告：
@@ -181,7 +189,8 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 | Windows（PowerShell） | PowerShell `-EncodedCommand` + .NET API（零依赖，系统自带 5.1 即可） | 自动探测 Git Bash（标准安装路径 + PATH，**排除 WSL 启动器**）；命令经 PowerShell `-EncodedCommand` 包装（cmd 登录 shell 完全不碰） |
 | Windows（无任何 POSIX shell） | PowerShell 后端正常 | 抛清晰指引错误（装 Git Bash / WSL 或设 shell），绝不吐 GBK 乱码 |
 
-- 能力探测在首次调用时跑一次并缓存：`uname -s` / `$SHELL` / `command -v bash` / `command -v rg`；Windows 侧走 PowerShell 标记探针。
+- 能力探测在首次调用时跑一次并缓存：`uname -s` / `$SHELL` / `command -v bash` / `command -v rg` / `head -c`（adb 车道也走同一探针）；Windows 侧走 PowerShell 标记探针。
+- **传输层可换**：`transport=ssh`（默认）或 `transport=adb`（`adb -s <serial> shell <script>`，无 ControlMaster/BatchMode；其余一切——工具定义、脚本、后端、env 政策、无痕提示词——与 ssh 车道完全一致，agent 无感）。`grep` 需要 `rg`；图像嗅探需要 `head -c`，老 Android toolbox 无 `head -c` 时自动回落 `dd bs=1 count=N`。
 - 手动覆盖：全局 env（`PI_REMOTE_EXEC_SHELL` / `_BACKEND` / `_POWERSHELL`）或按机器的档案字段。
 - **为什么 Windows 命令面要 Git Bash**：bash 工具的输入是 bash 语言，只有 POSIX shell 能解释；PowerShell 不能执行 bash 语法（不翻译、不伪造）。这跟 pi 自己在 Windows 上的做法一致（pi 的默认 `bash` 工具在 Windows 上同样解析到 Git Bash）。要 PowerShell 语义的话，可在 bash 里嵌套 `powershell -Command …`，或看 [TODO](#已知边界与-todo)（独立 `powershell` 工具，暂不做）。
 - **跨平台（A 侧 = pi 所在机器）**：A 侧是纯 Node（`spawn("ssh", args)` 数组、无本地 shell、`os.tmpdir()`）——Linux / macOS / WSL 已验证；**Windows A**：代码已适配——`win32` 自动禁用 ControlMaster（Win32 OpenSSH 不支持 mux；用户 `sshArgs` 显式设了仍尊重）、`PI_REMOTE_EXEC_SSH_BIN` 可指定 ssh.exe、`mapPath` 支持 `C:\...` 前缀；真机验证待做（见 TODO）。B 侧与 A 平台无关（能力探测）。
@@ -335,7 +344,7 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - [ ] **A 侧 Windows 真机验收（待有 Windows 主机时做）**：多行/含引号/中文的远端脚本作为单个 argv 经 Node→CreateProcess→ssh.exe 是否原样直达 B（备选：base64 单行传 / stdin）；pi 在 Windows 上的 win32 路径解析 + 错误信息显示 B 侧路径；测试矩阵补 A×B（Windows A → Linux 容器 / Windows B）。验收：Windows A 上 `smoke:readonly` + write/read/bash 冒烟，无 ControlMaster 报错。
 - [ ] **远端 `powershell` 工具**（可选，暂不做）：若要让 Windows 目标也有原生 PowerShell 语义，需照 pi 源码单独出一层——`createPowerShellToolDefinition` + 远端 `PowerShellOperations`（`PS>` 提示符、snippet/guidelines、`getPowerShellConfig()` 的 pwsh 优先解析、UTF-8 输出前缀、PS 5.1 退出码后缀）。属于**新工具**（改工具表/提示词），非当前「无感=与 A 上 pi 内置一致」口径；当前 Windows 用嵌套 `powershell -Command` 即可。
 - [x] **Git Bash 探测补 `git var GIT_SHELL_PATH`**（覆盖非标准盘符安装）：Windows PowerShell 探针按 pi 同款顺序 ①标准安装路径 → ②`git.exe var GIT_SHELL_PATH` 推导 `<root>\bin\bash.exe` → ③PATH 上 bash（排除 System32 WSL 启动器）；探针脚本 `powershellProbeScript()` 已导出，可在任意 OS 的 pwsh 上单测（smoke 已断言 PIREMOTE_PS_OK / rg= / gitbash=）。能力探测（POSIX 探针）也改走 `runPosixScript`（fish/csh 登录 shell 下也能探测）。
-- [ ] **adb transport**（未来）：不是 OS 类型而是另一种传输层；若做，需补 `head -c` 能力位（旧 Android toolbox 只支持 `-n`，图像嗅探需 `dd` 兼容）。
+- [x] **adb transport（已做，真机验证）**：传输层抽象（`remoteCommand`），`transport=adb` 走 `adb -s <serial> shell <script>`，无 ControlMaster/BatchMode；能力探针新增 `head -c` 位，缺时图像嗅探回落 `dd bs=1 count=N`。真机（redmi，`192.168.31.124:5555`，root adbd）：readonly 22 / file 52 / profile 14 / e2e 42 全绿。
 - [ ] **持久 helper 协议**（可选长线）：进一步提速、获得真 errno、在远程侧原生管进程树。
 - [ ] **真机 B 验收**：物理第二台机器（当前用容器 / 本机 sshd 代 B）；WSL 发行版场景（当前 B 机 WSL 无发行版）。
 

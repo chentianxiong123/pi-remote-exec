@@ -33,6 +33,7 @@ import { matchGlob, matchesAnyIgnore } from "./glob.ts";
 import {
 	mapPath,
 	psQuote,
+	probeCapabilities,
 	quote,
 	resolveBackend,
 	runPowerShell,
@@ -231,13 +232,20 @@ const SNIFF_BYTES = 4100;
 
 async function posixSniffHead(config: RemoteExecConfig, absolutePath: string): Promise<Buffer> {
 	const remotePath = mapPath(absolutePath, config.pathMap);
+	// `head -c` is coreutils/GNU and most toybox builds; ancient Android toolbox
+	// heads only understand `-n`. The capability probe tells us which spelling to
+	// use, with `dd bs=1 count=N` as the universal fallback (present on toolbox).
+	const caps = await probeCapabilities(config);
+	const readCmd = caps.hasHeadC
+		? `head -c ${SNIFF_BYTES} "$p"`
+		: `dd if="$p" bs=1 count=${SNIFF_BYTES} 2>/dev/null`;
 	const result = await runPosixScript(
 		config,
 		[
 			`p=${quote(remotePath)}`,
 			`if [ -d "$p" ]; then printf 'PI_REMOTE_ERR:EISDIR\\n' >&2; exit 1; fi`,
 			`if [ ! -r "$p" ]; then printf 'PI_REMOTE_ERR:EACCES\\n' >&2; exit 1; fi`,
-			`head -c ${SNIFF_BYTES} "$p"`,
+			readCmd,
 		].join("\n"),
 		{ timeout: FILE_OP_TIMEOUT },
 	);

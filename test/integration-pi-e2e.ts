@@ -208,6 +208,12 @@ async function runPi(
 		PI_REMOTE_EXEC_SHELL: "login", // exercise the login-shell (busybox ash) path
 		PIREMOTE_SECRET_TEST: "topsecret-local", // must NOT reach the remote shell
 	};
+	// Transport override: the adb lane is exercised against a real device with
+	// PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>.
+	if (process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb") {
+		env.PI_REMOTE_EXEC_TRANSPORT = "adb";
+		if (process.env.PIREMOTE_TEST_ADB_SERIAL?.trim()) env.PI_REMOTE_EXEC_ADB_SERIAL = process.env.PIREMOTE_TEST_ADB_SERIAL.trim();
+	}
 	if (!noHostEnv) env.PI_REMOTE_EXEC_HOST = host;
 	else delete env.PI_REMOTE_EXEC_HOST;
 	const result = await new Promise<RunResult>((resolve) => {
@@ -272,10 +278,18 @@ function sshcRun(cmd: string): string {
 	return sshRun(cmd);
 }
 
+// Shadow check: read state on B through the same transport the extension uses
+// (ssh by default, adb when PIREMOTE_TEST_TRANSPORT=adb).
+const SHADOW_TRANSPORT = process.env.PIREMOTE_TEST_TRANSPORT?.trim() || "ssh";
+const SHADOW_SERIAL = process.env.PIREMOTE_TEST_ADB_SERIAL?.trim() || host;
+function shadowRun(cmd: string): string {
+	if (SHADOW_TRANSPORT === "adb") {
+		return (spawnSync("adb", ["-s", SHADOW_SERIAL, "shell", cmd], { encoding: "utf8" }).stdout ?? "").trim();
+	}
+	return (spawnSync("ssh", [...sshArgList, host, cmd], { encoding: "utf8" }).stdout ?? "").trim();
+}
 function sshRun(cmd: string): string {
-	return (
-		spawnSync("ssh", [...sshArgList, host, cmd], { encoding: "utf8" }).stdout ?? ""
-	).trim();
+	return shadowRun(cmd);
 }
 
 /** Run pi in RPC mode, enable remote execution via the /remote-exec slash command, then prompt. */
@@ -305,8 +319,14 @@ async function runRpcManualToggle(marker: string) {
 		PI_REMOTE_EXEC_SHELL: "login",
 		PIREMOTE_SECRET_TEST: "topsecret-local", // must NOT reach the remote shell
 	};
+	// Same transport override as runPi (adb lane is exercised here too).
+	if (SHADOW_TRANSPORT === "adb") {
+		env.PI_REMOTE_EXEC_TRANSPORT = "adb";
+		if (process.env.PIREMOTE_TEST_ADB_SERIAL?.trim()) env.PI_REMOTE_EXEC_ADB_SERIAL = process.env.PIREMOTE_TEST_ADB_SERIAL.trim();
+	}
 	// Inert by default: no host in env, activation only through the slash command.
 	delete env.PI_REMOTE_EXEC_HOST;
+	if (SHADOW_TRANSPORT !== "adb") delete env.PI_REMOTE_EXEC_TRANSPORT;
 	delete env.PI_REMOTE_EXEC_BACKEND;
 	delete env.PI_REMOTE_EXEC_POWERSHELL;
 

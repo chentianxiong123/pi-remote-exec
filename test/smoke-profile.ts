@@ -44,8 +44,15 @@ function expect(cond: boolean, label: string, detail = "") {
 
 const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
 
+// Transport override: the adb lane is exercised against a real device with
+// PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>.
+const adbTransport = process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb";
 const config: RemoteExecConfig = {
 	host,
+	...(adbTransport ? { transport: "adb" as const } : {}),
+	...(adbTransport && process.env.PIREMOTE_TEST_ADB_SERIAL?.trim()
+		? { adbSerial: process.env.PIREMOTE_TEST_ADB_SERIAL.trim() }
+		: {}),
 	sshArgs,
 	backend: (process.env.PIREMOTE_TEST_BACKEND as RemoteExecConfig["backend"]) || undefined,
 	powershellPath: process.env.PIREMOTE_TEST_PWSH || undefined,

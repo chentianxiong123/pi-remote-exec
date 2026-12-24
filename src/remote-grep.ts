@@ -25,8 +25,7 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import {
-	buildSshArgs,
-	sshProgram,
+	remoteCommand,
 	mapPath,
 	psQuote,
 	quote,
@@ -346,7 +345,8 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 
 					// Bind to POSIX sh instead of the login shell (zsh/fish differ in syntax/semantics).
 					remoteScript = `sh -c ${quote(remoteScript)}`;
-					const child = spawn(sshProgram(), [...buildSshArgs(config), config.host, remoteScript], {
+					const cmd = remoteCommand(config, remoteScript);
+					const child = spawn(cmd.program, cmd.args, {
 						stdio: ["ignore", "pipe", "pipe"],
 					});
 					const rl = createInterface({ input: child.stdout });

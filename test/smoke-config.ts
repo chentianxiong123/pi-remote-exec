@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, saveHostConfigEntry, shellSplit } from "../src/config.ts";
-import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, missingCwdMessage, sshProgram } from "../src/remote-ops.ts";
+import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, missingCwdMessage, remoteCommand, sshProgram } from "../src/remote-ops.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -292,6 +292,45 @@ console.log("\n=== A-side portability: ControlMaster off on win32 + sshProgram o
 	expect(sshProgram() === "/custom/ssh.exe", "PI_REMOTE_EXEC_SSH_BIN overrides the client", sshProgram());
 	if (savedSshBin === undefined) delete process.env.PI_REMOTE_EXEC_SSH_BIN;
 	else process.env.PI_REMOTE_EXEC_SSH_BIN = savedSshBin;
+}
+
+console.log("\n=== transport: adb vs ssh command assembly ===");
+{
+	const sshCmd = remoteCommand({ host: "laptop" }, "echo hi");
+	expect(sshCmd.program === "ssh", "ssh transport program", sshCmd.program);
+	expect(
+		sshCmd.args[sshCmd.args.length - 2] === "laptop" && sshCmd.args[sshCmd.args.length - 1] === "echo hi",
+		"ssh transport: ssh <args> <host> <script>",
+		sshCmd.args.join(" "),
+	);
+	expect(sshCmd.args.includes("BatchMode=yes"), "ssh transport keeps BatchMode", sshCmd.args.join(" "));
+	const adbCmd = remoteCommand({ host: "192.168.31.124:5555", transport: "adb" }, "echo hi");
+	expect(
+		JSON.stringify(adbCmd) === JSON.stringify({ program: "adb", args: ["-s", "192.168.31.124:5555", "shell", "echo hi"] }),
+		"adb transport: adb -s <serial> shell <script>",
+		JSON.stringify(adbCmd),
+	);
+	expect(
+		remoteCommand({ host: "phone", transport: "adb", adbSerial: "emulator-5554" }, "x").args[1] === "emulator-5554",
+		"adbSerial overrides the host as the serial",
+		JSON.stringify(remoteCommand({ host: "phone", transport: "adb", adbSerial: "emulator-5554" }, "x")),
+	);
+	expect(controlMasterSocket({ host: "h", transport: "adb" }, "linux") === null, "adb has no ControlMaster socket");
+	expect(controlMasterSocket({ host: "h", transport: "ssh" }, "linux") !== null, "ssh keeps ControlMaster");
+	// env parsing
+	const fromEnv = loadConfig({ PI_REMOTE_EXEC_HOST: "phone", PI_REMOTE_EXEC_TRANSPORT: "adb", PI_REMOTE_EXEC_ADB_SERIAL: "abc123" });
+	expect(fromEnv?.transport === "adb" && fromEnv.adbSerial === "abc123", "PI_REMOTE_EXEC_TRANSPORT/ADB_SERIAL parse", JSON.stringify(fromEnv));
+	expect(loadConfig({ PI_REMOTE_EXEC_HOST: "h", PI_REMOTE_EXEC_TRANSPORT: "carrier-pigeon" })?.transport === undefined, "unknown transport ignored");
+	expect(loadConfig({ PI_REMOTE_EXEC_HOST: "h" })?.transport === undefined, "ssh is the implicit default");
+	// profile patch
+	expect(parseProfilePatch(["transport=adb", "adbSerial=xyz"]).patch?.transport === "adb", "setup transport=adb");
+	expect(parseProfilePatch(["transport=adb"]).patch?.transport === "adb", "setup transport=adb alone");
+	expect(parseProfilePatch(["transport=carrier-pigeon"]).error !== undefined, "setup rejects unknown transport");
+	expect(parseProfilePatch(["adbSerial="]).error !== undefined, "setup rejects empty adbSerial");
+	const merged = applyHostConfig({ host: "phone", transport: "ssh" }, { transport: "adb", adbSerial: "s1" });
+	expect(merged.transport === "adb" && merged.adbSerial === "s1", "file profile wins over env");
+	const kept = applyHostConfig({ host: "phone" }, { transport: "ssh" });
+	expect(kept.transport === "ssh" && kept.adbSerial === undefined, "file profile ssh keeps env unset");
 }
 
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);

@@ -43,8 +43,15 @@ const sshArgs = [
 	"UserKnownHostsFile=/dev/null",
 	...(port ? ["-p", port] : []),
 ];
+// Transport override: the adb lane is exercised against a real device with
+// PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>.
+const adbTransport = process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb";
 const config: RemoteExecConfig = {
 	host,
+	...(adbTransport ? { transport: "adb" as const } : {}),
+	...(adbTransport && process.env.PIREMOTE_TEST_ADB_SERIAL?.trim()
+		? { adbSerial: process.env.PIREMOTE_TEST_ADB_SERIAL.trim() }
+		: {}),
 	sshArgs,
 	// Optional overrides for exercising the PowerShell backend against a local pwsh:
 	//   PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=/tmp/pwsh-portable/pwsh

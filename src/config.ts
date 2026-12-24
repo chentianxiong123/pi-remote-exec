@@ -80,6 +80,11 @@ export function loadOptions(env: NodeJS.ProcessEnv): RemoteExecOptions {
 		}
 	}
 
+	// Transport: "ssh" (default) or "adb" (Android device over adb, no sshd needed).
+	const rawTransport = env.PI_REMOTE_EXEC_TRANSPORT?.trim().toLowerCase();
+	const transport = rawTransport === "adb" ? "adb" : rawTransport === "ssh" ? "ssh" : undefined;
+	const adbSerial = env.PI_REMOTE_EXEC_ADB_SERIAL?.trim() || undefined;
+
 	// "login" forces the login shell (disables bash auto-detection); any other value names the shell.
 	const rawShell = env.PI_REMOTE_EXEC_SHELL?.trim();
 	const remoteShell = rawShell && rawShell !== "login" ? rawShell : undefined;
@@ -111,6 +116,8 @@ export function loadOptions(env: NodeJS.ProcessEnv): RemoteExecOptions {
 	}
 
 	return {
+		transport,
+		adbSerial,
 		sshArgs,
 		pathMap: pathMap.length > 0 ? pathMap : undefined,
 		remoteShell,
@@ -155,6 +162,10 @@ export interface HostFileConfig {
 	shell?: string;
 	/** "auto" | "posix" | "powershell" — file-operations backend. */
 	backend?: string;
+	/** Transport to the target: "ssh" (default) or "adb" (device serial, no sshd). */
+	transport?: "ssh" | "adb";
+	/** adb serial; defaults to the host entry when transport is adb. */
+	adbSerial?: string;
 	/** PowerShell executable name/path for the data plane (default "powershell" = Windows PowerShell 5.1). */
 	powershell?: string;
 }
@@ -208,6 +219,8 @@ export function loadAllHostConfigs(env: NodeJS.ProcessEnv = process.env): { host
 			if (typeof e.powershell === "string") entry.powershell = e.powershell;
 			if (typeof e.sshArgs === "string") entry.sshArgs = e.sshArgs;
 			if (typeof e.remoteCwd === "string") entry.remoteCwd = e.remoteCwd;
+			if (e.transport === "ssh" || e.transport === "adb") entry.transport = e.transport;
+			if (typeof e.adbSerial === "string" && e.adbSerial.trim()) entry.adbSerial = e.adbSerial.trim();
 			if (e.pathMap && typeof e.pathMap === "object" && !Array.isArray(e.pathMap)) {
 				const pm: Record<string, string> = {};
 				for (const [from, to] of Object.entries(e.pathMap as Record<string, unknown>)) {
@@ -281,7 +294,8 @@ export function parseProfilePatch(args: string[]): { patch?: HostFileConfig; err
 	let hasField = false;
 	for (const tok of args) {
 		const eq = tok.indexOf("=");
-		if (eq <= 0) return { error: `"${tok}" — expected key=value (backend/shell/remoteCwd/pathMap/sshArgs/powershell)` };
+		if (eq <= 0)
+			return { error: `"${tok}" — expected key=value (backend/shell/remoteCwd/pathMap/sshArgs/powershell/transport/adbSerial)` };
 		const key = tok.slice(0, eq).trim();
 		const val = tok.slice(eq + 1).trim();
 		switch (key) {
@@ -304,6 +318,16 @@ export function parseProfilePatch(args: string[]): { patch?: HostFileConfig; err
 				break;
 			case "powershell":
 				patch.powershell = val;
+				hasField = true;
+				break;
+			case "transport":
+				if (!["ssh", "adb"].includes(val)) return { error: `transport must be ssh|adb, got "${val}"` };
+				patch.transport = val as "ssh" | "adb";
+				hasField = true;
+				break;
+			case "adbSerial":
+				if (!val.trim()) return { error: "adbSerial must not be empty" };
+				patch.adbSerial = val.trim();
 				hasField = true;
 				break;
 			case "pathMap": {
@@ -335,6 +359,8 @@ export function parseProfilePatch(args: string[]): { patch?: HostFileConfig; err
 export function applyHostConfig(opts: RemoteExecOptions, entry?: HostFileConfig): RemoteExecOptions {
 	if (!entry) return opts;
 	const out: RemoteExecOptions = { ...opts };
+	if (entry.transport !== undefined) out.transport = entry.transport;
+	if (entry.adbSerial !== undefined) out.adbSerial = entry.adbSerial;
 	if (entry.sshArgs !== undefined) {
 		const t = entry.sshArgs.trim();
 		out.sshArgs = t ? shellSplit(t) : undefined;

@@ -55,7 +55,12 @@ type RemoteExecConfig = import("../src/remote-ops.ts").RemoteExecConfig;
 
 const host = process.argv[2] ?? "localhost";
 const port = process.argv[3];
-const sshArgs = [
+// Transport override: the adb lane is exercised against a real device with
+// PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>.
+const adbTransport = process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb";
+const sshArgs = adbTransport
+	? []
+	: [
 	"-o",
 	"BatchMode=yes",
 	"-o",
@@ -70,6 +75,10 @@ const sshArgs = [
 const remoteWork = process.env.PIREMOTE_TEST_REMOTE_DIR?.trim() || "/tmp/pi-work";
 const config: RemoteExecConfig = {
 	host,
+	...(adbTransport ? { transport: "adb" as const } : {}),
+	...(adbTransport && process.env.PIREMOTE_TEST_ADB_SERIAL?.trim()
+		? { adbSerial: process.env.PIREMOTE_TEST_ADB_SERIAL.trim() }
+		: {}),
 	sshArgs,
 	pathMap: [["/pi-work", remoteWork]],
 	// Optional overrides for exercising the PowerShell backend against a local pwsh:

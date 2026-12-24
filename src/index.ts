@@ -125,15 +125,19 @@ function renderTargetList(
 				: "-";
 		const p = store.hosts[key];
 		if (!p) {
-			lines.push(`  · ${key.padEnd(14)}  ${reach.padEnd(26)}  backend=auto  shell=auto  (no profile — defaults apply)`);
+			lines.push(`  · ${key.padEnd(14)}  ${reach.padEnd(26)}  transport=ssh  backend=auto  shell=auto  (no profile — defaults apply)`);
 		} else {
 			const backend = p.backend === "posix" || p.backend === "powershell" ? `${p.backend}(explicit)` : "auto";
 			const shell = p.shell && p.shell !== "auto" ? `${p.shell}(explicit)` : "auto";
 			const cwd = p.remoteCwd ? `cwd=${p.remoteCwd}` : p.pathMap ? `pathMap=${Object.keys(p.pathMap).length}` : "cwd=unset";
-			const extra = [p.powershell ? `pwsh=${p.powershell}` : null, p.sshArgs ? "sshArgs=set" : null]
+			const transport = p.transport === "adb" ? "adb" : "ssh";
+			const serial = p.transport === "adb" ? `serial=${p.adbSerial ?? key}` : null;
+			const extra = [p.powershell ? `pwsh=${p.powershell}` : null, p.sshArgs ? "sshArgs=set" : null, serial]
 				.filter(Boolean)
 				.join("  ");
-			lines.push(`  ✓ ${key.padEnd(14)}  ${reach.padEnd(26)}  backend=${backend}  shell=${shell}  ${cwd}${extra ? "  " + extra : ""}`);
+			lines.push(
+				`  ✓ ${key.padEnd(14)}  ${reach.padEnd(26)}  transport=${transport}  backend=${backend}  shell=${shell}  ${cwd}${extra ? "  " + extra : ""}`,
+			);
 		}
 	}
 	lines.push("  ✓ = profile exists · set fields: /remote-exec setup <alias> backend=powershell remoteCwd=… shell=… pathMap=A=B,…");
