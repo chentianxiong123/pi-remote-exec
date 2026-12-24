@@ -67,9 +67,15 @@ import {
 	type RemoteExecConfig,
 } from "./remote-ops.ts";
 
+/** pi's session contract vars (PI_MODEL etc.) captured from the extension context.
+ *  JS pi exports them into the extension process env; pi-rust keeps them in the
+ *  session, so we read them from the extension context into here (used as fallback
+ *  in buildRemoteEnv when the host env does not carry them). */
+const sessionEnv: Record<string, string> = {};
+
 /** Register all seven tools backed by the remote machine (ls/find/grep stay opt-in). */
 function registerRemoteTools(pi: ExtensionAPI, config: RemoteExecConfig, cwd: string): void {
-	pi.registerTool(createBashToolDefinition(cwd, { operations: createRemoteBashOperations(config) }));
+	pi.registerTool(createBashToolDefinition(cwd, { operations: createRemoteBashOperations(config, () => sessionEnv) }));
 	pi.registerTool(createReadToolDefinition(cwd, { operations: createRemoteReadOperations(config) }));
 	pi.registerTool(createWriteToolDefinition(cwd, { operations: createRemoteWriteOperations(config) }));
 	pi.registerTool(createEditToolDefinition(cwd, { operations: createRemoteEditOperations(config) }));
@@ -370,6 +376,21 @@ export default function (pi: ExtensionAPI) {
 	// values fetched from B. No new sections, no rewording — only cwd / contextFiles / skills.
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
 		if (!activeConfig) return;
+		// Capture pi's session contract vars for the remote shell env. On JS pi they are also
+		// exported into the extension process env; on pi-rust the runner keeps them in the
+		// session, so read them from the context instead (falls back harmlessly when absent).
+		try {
+			const model: any = ctx?.model;
+			if (typeof model?.id === "string") sessionEnv["PI_MODEL"] = model.id;
+			if (typeof model?.provider === "string") sessionEnv["PI_PROVIDER"] = model.provider;
+			const sm: any = ctx?.sessionManager;
+			if (typeof sm?.sessionId === "string") sessionEnv["PI_SESSION_ID"] = sm.sessionId;
+			if (typeof sm?.sessionFile === "string") sessionEnv["PI_SESSION_FILE"] = sm.sessionFile;
+			const level: any = ctx?.thinkingLevel;
+			if (typeof level === "string") sessionEnv["PI_REASONING_LEVEL"] = level;
+		} catch {
+			// best-effort: remote env falls back to what the host exported
+		}
 		const opts = event?.systemPromptOptions;
 		if (!opts) return;
 		const sessionCwd: string = opts.cwd || ctx?.cwd || process.cwd();

@@ -88,15 +88,21 @@ export const PI_SESSION_ENV_KEYS = [
  * Policy: machine B's own login environment is authoritative (inherited from the remote shell);
  * A's environment is NOT forwarded (PATH/HOME/SSH_AUTH_SOCK/credentials describe A). Only:
  *  - pi's session contract vars, taken from the `env` pi passes to exec (so exposeSessionEnvironment
- *    and spawnHook are respected), with PI_SESSION_FILE mapped through pathMap;
+ *    and spawnHook are respected), with PI_SESSION_FILE mapped through pathMap; when a host does
+ *    not export them into the extension process env (pi-rust keeps them in the session, not the
+ *    runner), the same keys fall back to `sessionEnv` captured from the extension context.
  *  - explicit PI_REMOTE_EXEC_ENV entries (envSet values / envForward keys from the spawn env).
  * Precedence: envSet > envForward > pi session vars.
  */
-export function buildRemoteEnv(config: RemoteExecConfig, spawnEnv?: NodeJS.ProcessEnv): Record<string, string> {
+export function buildRemoteEnv(
+	config: RemoteExecConfig,
+	spawnEnv?: NodeJS.ProcessEnv,
+	sessionEnv?: Record<string, string>,
+): Record<string, string> {
 	const out: Record<string, string> = {};
-	if (config.piEnv !== false && spawnEnv) {
+	if (config.piEnv !== false) {
 		for (const key of PI_SESSION_ENV_KEYS) {
-			const value = spawnEnv[key];
+			const value = spawnEnv?.[key] ?? sessionEnv?.[key];
 			if (typeof value !== "string") continue;
 			out[key] = key === "PI_SESSION_FILE" ? mapPath(value, config.pathMap) : value;
 		}
@@ -583,7 +589,7 @@ export function buildRemoteBashScript(input: RemoteBashScriptInput): string {
  *    which is exactly what pi's built-in bash execute expects.
  *  - Signal terminations are reported as `128 + signal number`.
  */
-export function createRemoteBashOperations(config: RemoteExecConfig): BashOperations {
+export function createRemoteBashOperations(config: RemoteExecConfig, getSessionEnv?: () => Record<string, string>): BashOperations {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
 			const remoteShell = await resolveRemoteShell(config);
@@ -604,7 +610,7 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 			const remoteScript = buildRemoteBashScript({
 				command,
 				mappedCwd: cwd ? mapPath(cwd, config.pathMap) : "",
-				remoteEnv: buildRemoteEnv(config, env),
+				remoteEnv: buildRemoteEnv(config, env, getSessionEnv?.()),
 				remoteShell,
 				backend: await resolveBackend(config),
 				powershellPath: config.powershellPath,

@@ -440,7 +440,7 @@ async function main() {
 		expect(basic.requests.length >= 2, "mock LLM received tool turn + final turn", `requests=${basic.requests.length}`);
 		expect(basic.result.code === 0, "pi --print exited 0", `code=${basic.result.code} stderr=${basic.result.stderr.slice(-800)}`);
 		expect(toolText.includes(basicMarker), "tool result contains remote command marker", toolText);
-		expect(toolText.includes("Successfully wrote to e2e-written.txt"), "registered write tool executed remotely via real pi", toolText);
+		expect(/Successfully wrote(?: \d+ bytes)? to e2e-written\.txt/.test(toolText), "registered write tool executed remotely via real pi", toolText);
 		expect(toolText.includes("REAL_PI_WRITE_OK"), "registered read tool read it back remotely via real pi", toolText);
 		expect(all.includes("E2E_DONE"), "final assistant answer rendered", all.slice(-500));
 		expect(toolText.includes("PIENV=mock-1/mock"), "pi session vars (PI_MODEL/PI_PROVIDER) forwarded to remote shell", toolText);
