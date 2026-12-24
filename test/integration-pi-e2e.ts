@@ -17,7 +17,7 @@
  * really written on B.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,7 +36,7 @@ const sshArgList = [
 const sshArgs = sshArgList.join(" ");
 const E2E_DIR = "/tmp/pi-e2e-work";
 
-type Scenario = "basic" | "codemode" | "rpc" | "mcp";
+type Scenario = "basic" | "codemode" | "rpc";
 type ExtensionMode = "flag" | "discovered";
 
 /** Mock OpenAI chat-completions server driven by a tiny scripted scenario. */
@@ -130,17 +130,6 @@ function startMockLlm(scenario: Scenario, marker: string) {
 				return answer("RPC_DONE");
 			}
 
-			// mcp scenario: the mock model calls a tool served by an MCP server running ON B.
-			if (scenario === "mcp") {
-				if (toolMsgs.length === 0) {
-					return toolCall("mcp__piretest__remote_echo", {}, "call_mcp_1");
-				}
-				const out = toolMsgs
-					.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
-					.join(" | ");
-				return answer(`E2E_MCP_DONE tool_output=${out.replace(/\s+/g, " ").slice(0, 400)}`);
-			}
-
 			// codemode scenario: one script that uses the remote-backed tools.
 			if (toolMsgs.length === 0) {
 				const code = [
@@ -183,8 +172,6 @@ async function runPi(
 	extensionMode: ExtensionMode = "flag",
 	noHostEnv = false,
 	withResources = false,
-	withMcp = false,
-	neutralizeBMcp = false,
 ): Promise<{ result: RunResult; requests: any[] }> {
 	const llm = await startMockLlm(scenario, marker);
 	const agentDir = mkdtempSync(join(tmpdir(), "pire-e2e-agent-"));
@@ -209,30 +196,6 @@ async function runPi(
 		mkdirSync(extDir, { recursive: true });
 		cpSync(join(process.cwd(), "package.json"), join(extDir, "package.json"));
 		cpSync(join(process.cwd(), "src"), join(extDir, "src"), { recursive: true });
-	}
-	if (neutralizeBMcp) {
-		// On a localhost B, B's user-level mcp.json may be A's REAL config (same machine). List its
-		// server names in the test agent dir's mcp.json as disabled entries: pi's MCP extension then
-		// never connects them, and the extension's A-precedence rule skips them when registering
-		// B's servers — so only the scenario's own piretest server is live.
-		const raw = spawnSync(
-			"ssh",
-			[...sshArgList, host, `cat "$HOME/.pi/agent/mcp.json" 2>/dev/null || true`],
-			{ encoding: "utf8" },
-		).stdout;
-		try {
-			const parsed = JSON.parse(raw ?? "");
-			const servers = parsed?.mcpServers ?? parsed;
-			if (servers && typeof servers === "object" && !Array.isArray(servers)) {
-				const entries: Record<string, unknown> = {};
-				for (const name of Object.keys(servers)) entries[name] = { enabled: false };
-				if (Object.keys(entries).length > 0) {
-					writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: entries }, null, 2));
-				}
-			}
-		} catch {
-			// no or invalid user-level mcp.json on B — nothing to neutralize
-		}
 	}
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
@@ -262,7 +225,6 @@ async function runPi(
 				"--no-session",
 				...(withResources ? [] : ["--no-context-files", "--no-skills"]),
 				"--no-prompt-templates",
-				...(withMcp ? [] : ["--no-mcp"]),
 				"--thinking",
 				"off",
 				...extraArgs,
@@ -363,7 +325,6 @@ async function runRpcManualToggle(marker: string) {
 			"--no-context-files",
 			"--no-skills",
 			"--no-prompt-templates",
-			"--no-mcp",
 			"--thinking",
 			"off",
 		],
@@ -577,45 +538,6 @@ async function main() {
 		expect(Boolean(remoteHostname) && promptToolText.includes(remoteHostname), "no-trace run still lands on machine B", `hn=${remoteHostname} toolText=${promptToolText}`);
 	} finally {
 		rmSync(promptRun.result.agentDir, { recursive: true, force: true });
-	}
-
-	console.log(`\n=== scenario 7: MCP — B's mcp.json servers registered and executed ON B ===`);
-	sshRun(`rm -rf ${E2E_DIR} && mkdir -p ${E2E_DIR}/.pi && rm -f /tmp/pire-mcp-e2e-proof`);
-	// A minimal MCP stdio server written in plain POSIX sh (busybox-compatible, fixture file), so
-	// the musl container needs nothing beyond a shell. One tool: remote_echo → hostname/uname of B.
-	const mcpServerScript = readFileSync(join(process.cwd(), "test/fixtures/pire-mcp-server.sh"), "utf8");
-	const setupRes = spawnSync("ssh", [...sshArgList, host, "cat > /tmp/pire-mcp-server.sh && chmod +x /tmp/pire-mcp-server.sh"], {
-		input: mcpServerScript,
-		encoding: "utf8",
-	});
-	expect(setupRes.status === 0, "MCP server fixture deployed to B", String(setupRes.stderr).slice(0, 300));
-	sshRun(
-		`cat > ${E2E_DIR}/.pi/mcp.json <<'PIRE_EOF'\n${JSON.stringify({ mcpServers: { piretest: { command: "sh", args: ["/tmp/pire-mcp-server.sh"], exposure: "direct" } } }, null, 2)}\nPIRE_EOF`,
-	);
-	const mcpMarker = `PIREMOTE_MCP_${Date.now()}`;
-	const mcpRun = await runPi("mcp", mcpMarker, [], "flag", false, false, true, true);
-	try {
-		const mcpToolText = extractToolResults(mcpRun.result.stdout).join("\n");
-		const declaredTools = (mcpRun.requests[0]?.tools ?? []).map((t: any) => t?.function?.name ?? t?.name);
-		expect(mcpRun.result.code === 0, "pi --print (MCP scenario) exited 0", `code=${mcpRun.result.code} stderr=${mcpRun.result.stderr.slice(-1200)}`);
-		expect(
-			declaredTools.includes("mcp__piretest__remote_echo"),
-			"pi declared the MCP tool from B's mcp.json (direct exposure)",
-			JSON.stringify(declaredTools),
-		);
-		expect(mcpToolText.includes("MCP_ON_B"), "MCP tool call returned the remote marker", mcpToolText.slice(0, 400));
-		expect(
-			Boolean(remoteHostname) && mcpToolText.includes(remoteHostname),
-			"MCP tool output contains machine B hostname — the server process ran ON B",
-			`hn=${remoteHostname} toolText=${mcpToolText.slice(0, 400)}`,
-		);
-		expect(
-			sshRun("cat /tmp/pire-mcp-e2e-proof").includes(remoteHostname),
-			"MCP server wrote its proof file on B (shadow check via ssh)",
-		);
-	} finally {
-		sshRun(`rm -f /tmp/pire-mcp-server.sh /tmp/pire-mcp-e2e-proof && rm -rf ${E2E_DIR}`);
-		rmSync(mcpRun.result.agentDir, { recursive: true, force: true });
 	}
 
 	console.log(`\nALL PI E2E INTEGRATION TESTS PASSED (${passed} checks)`);

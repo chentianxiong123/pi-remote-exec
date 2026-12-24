@@ -23,7 +23,6 @@
     "smoke:config": "node test/smoke-config.ts",
     "smoke:ssh-config": "node test/smoke-ssh-config.ts",
     "smoke:profile": "node test/smoke-profile.ts",
-    "smoke:mcp": "node test/smoke-mcp.ts",
     "smoke:file": "node test/smoke-file-ops.ts",
     "smoke:readonly": "node test/smoke-readonly.ts",
     "smoke:ext": "node test/smoke-extension.ts",

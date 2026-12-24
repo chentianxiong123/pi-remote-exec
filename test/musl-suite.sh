@@ -48,7 +48,6 @@ node test/smoke-readonly.ts "$target" "$PORT" | tail -1
 node test/smoke-remote-ops.ts "$target" "$PORT" | tail -1
 node test/smoke-file-ops.ts "$target" "$PORT" | tail -1
 node test/smoke-profile.ts "$target" "$PORT" | tail -1
-node test/smoke-mcp.ts "$target" "$PORT" | tail -1
 node test/smoke-extension.ts "$target" "$PORT" | tail -1
 node test/integration-pi-e2e.ts "$target" "$PORT" | tail -1
 

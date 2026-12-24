@@ -58,7 +58,6 @@ import {
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
 import { createRemoteGrepDefinition } from "./remote-grep.ts";
-import { disableRemoteMcp, enableRemoteMcp, type RemoteMcpState } from "./remote-mcp.ts";
 import { fetchRemoteProfile, mapSessionCwd, type RemoteProfile } from "./remote-profile.ts";
 import {
 	closeControlMaster,
@@ -144,7 +143,6 @@ function renderTargetList(
 export default function (pi: ExtensionAPI) {
 	let activeConfig: RemoteExecConfig | null = null;
 	let remoteProfile: { mappedCwd: string; profile: RemoteProfile } | null = null;
-	let remoteMcp: RemoteMcpState | null = null;
 	/** Where the effective command-plane shell came from (for the status/report display). */
 	let activeShellSource: "host-config" | "env" | undefined;
 
@@ -220,17 +218,14 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const activate = async (config: RemoteExecConfig, cwd: string, ctx: any) => {
-		// Switching targets while already active: release the previous target's MCP registrations /
-		// tunnels and ssh master before wiring the new one (otherwise stale servers stay registered).
+		// Switching targets while already active: release the previous target's ssh
+		// master before wiring the new one.
 		if (activeConfig) {
-			disableRemoteMcp(pi, remoteMcp);
-			remoteMcp = null;
 			await closeControlMaster(activeConfig);
 		}
 		registerRemoteTools(pi, config, cwd);
 		activeConfig = config;
 		remoteProfile = null;
-		remoteMcp = null;
 		// Record the target in the session (custom entry, never sent to the model) so sessions are
 		// traceable after the fact — the "record" half of the tmux-style target model.
 		if (typeof pi.appendEntry === "function") {
@@ -248,9 +243,6 @@ export default function (pi: ExtensionAPI) {
 				"warning",
 			);
 		}
-		// MCP: register B's own mcp.json servers so their processes run on B (stdio wrapped in ssh,
-		// loopback http through an ssh -L tunnel). Best effort — failures degrade to a warning.
-		remoteMcp = await enableRemoteMcp(pi, config, mappedCwd, cwd, (message, level) => ctx.ui.notify(message, level));
 		await notifyReport(config, ctx);
 	};
 
@@ -264,8 +256,6 @@ export default function (pi: ExtensionAPI) {
 		activeConfig = null;
 		activeShellSource = undefined;
 		remoteProfile = null;
-		disableRemoteMcp(pi, remoteMcp);
-		remoteMcp = null;
 		await closeControlMaster(old);
 		ctx.ui.notify(`pi-remote-exec: OFF — tools are local again (was ${old.host}).`, "info");
 	};
@@ -406,8 +396,6 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
-		disableRemoteMcp(pi, remoteMcp);
-		remoteMcp = null;
 		if (activeConfig) await closeControlMaster(activeConfig);
 	});
 }

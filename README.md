@@ -20,7 +20,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 - [pi-rust 兼容](#pi-rust-兼容)
 - [配置](#配置)
 - [无痕提示词（把 prompt 的机器输入换成 B 的）](#无痕提示词把-prompt-的机器输入换成-b-的)
-- [MCP 远端化](#mcp-远端化)
+- [MCP 直接用本地的](#mcp直接用本地的)
 - [边界：哪些在 B，哪些在 A](#边界哪些在-b哪些在-a)
 - [环境变量政策](#环境变量政策)
 - [Windows / PowerShell 与 Git Bash](#windows--powershell-与-git-bash)
@@ -44,7 +44,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 | **跨平台** | Linux / macOS / Alpine(musl) / Windows 11（真机验收）——见[适配矩阵](#适配矩阵每台-b-自动适配零配置) |
 | **目标管理器** | ssh config 别名 = 传输层地址本；扩展档案（`~/.pi/pi-remote-exec/config.json`）= 行为层（工作目录/后端/shell/路径映射）；日常一个词 `pi --remote-exec win11` |
 | **无痕提示词** | 只替换 pi 原版 prompt builder 的机器派生输入（`cwd` / `contextFiles` / `skills`），不新增 section、不改措辞 |
-| **MCP 远端化** | B 自己的 `mcp.json` 服务器也被包装到 B 上跑（stdio 经 ssh、loopback http 经隧道），用官方 `pi.registerMcpServer()` |
+| **MCP 用本地的** | MCP 服务器一律来自 **A** 的 `~/.pi/agent/mcp.json`（pi 原样加载）；B 的 `mcp.json` 不接管、不包装 | 
 | **默认惰性** | 不显式开启时**完全惰性**：不注册工具、不改任何行为；手动开启（`--remote-exec` / `/remote-exec` / env） |
 | **安全 env 策略** | 绝不整包透传 A 的 `process.env`；只转发 pi 的 5 个会话变量 + 显式白名单；B 的登录环境是权威 |
 | **连接复用 + 可中止** | ControlMaster 复用（实测 0.15–0.19s → 0.01–0.02s/次）；abort/timeout 在 2s 内收敛（不再「按 Esc 没反应」） |
@@ -156,7 +156,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 - 设置命令是严格 `key=value`（`backend|shell|remoteCwd|pathMap|sshArgs|powershell`）。
 - 文件解析失败只警告不中断；激活报告显示 shell 来源 `(host-config)` / `(env)` / 无后缀=自动。
 - 激活时 `pi.appendEntry("pi-remote-exec", { host })` 给会话打目标标签（只在本地会话落盘，不发模型）。
-- 切换目标（会话内 `/remote-exec <另一个别名>`）会先清理上一个目标的 MCP 注册/隧道与 ssh master。
+- 切换目标（会话内 `/remote-exec <另一个别名>`）会先清理上一个目标的 ssh master。
 
 ---
 
@@ -193,7 +193,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 2. **timeout 归一化**：pi-rust 把缺省 timeout 传成 JSON `null`（JS pi 传 `undefined`），旧代码会误当成 0 秒超时立刻杀 ssh 并报 `timeout:null`。现统一用 `positiveTimeout()`：只有有限正数才算超时。
 
 **注意 / 未在 pi-rust 上验证的部分**
-- **`remote-mcp`（MCP 远端化）还没在 pi-rust 上实测**：涉及 `pi.registerMcpServer` / `unregisterMcpServer` 与 `node:net` 本地隧道（`ssh -L`）。若 QuickJS 宿主在这些 API 有差异，可用 Node 后端兜底：`PI_EXTENSION_RUNTIME=node pi ...`（或 settings `extensionRuntime: "node"`）。
+- **MCP 不远端化**（设计决定）：MCP 服务器一律来自 A 的 `mcp.json`，pi 原样加载；本扩展不接管、不包装 B 的 MCP。
 - QuickJS 的限制（原生 npm addon、极少数 `crypto` 算法、部分 `Intl` 格式化、`spawnSync` 的 Buffer stdio 差异）见 pi-rust README/GAPS；本扩展不依赖这些能力。
 - pi-rust 版本可能落后于上游 JS pi（如 0.13.9 缺上游 1.10.0 的 `<model>` 系统提示段），但不影响本扩展把工具/prompt 输入换成 B 的。
 - 对照：JS pi 1.10.0 上的完整测试套件（`smoke:*` / `smoke:e2e` / `musl-suite.sh`）保持全绿。
@@ -237,24 +237,22 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 - 尊重 pi 自己的开关：`--no-context-files` / `--no-skills` 时不注入对应远端内容。
 - 双后端支持：POSIX（base64 行协议）与 PowerShell（同一行协议）。
 
-## MCP 远端化
+## MCP 直接用本地的
 
-激活时通过 SSH 把 **B 的** MCP 配置取回，用官方 `pi.registerMcpServer()` 注册（不自造工具、不造 prompt 段落）：
+**MCP 不远端化。** 无论远程执行是否激活，MCP 服务器一律来自 **A（大脑所在机）自己的 `~/.pi/agent/mcp.json` / 项目 `.pi/mcp.json`**，由 pi 原样加载、连接、拉起——与远程执行完全无关。
 
-- **配置来源**：B 的用户级 `$PI_CODING_AGENT_DIR/mcp.json`（或 `~/.pi/agent/mcp.json`）+ 项目级 `<cwd>/.pi/mcp.json`，按 pi 原版规则合并（项目同名条目整体替换；只含 `enabled`/`exposure`/`toolExposure` 的条目仅覆盖三项）。
-- **stdio 条目** → 重写为 `ssh <host> "cd <B 的 cwd> && exec <command> <args...>"`：服务器进程真正在 B 上拉起。`~/` 展开为 B 的 `$HOME`；`env` 在 B 上 export；包装连接不用 ControlMaster（长连接不能被 mux master 退出带走），带 `BatchMode=yes`。
-- **http 条目**：url 指向 B 的 loopback（localhost/127.0.0.1/::1）时自动开 `ssh -N -L` 隧道并改写 url；LAN/公网 url 原样注册。
-- **A 优先**：pi 中 `mcp.json` 同名服务器优先于扩展注册的，与 A 本地 `mcp.json` 重名的条目直接跳过。想让 MCP 全部来自 B：启动加 `--no-mcp`（A 不加载任何 MCP，B 的成为唯一来源）。
-- 失败降级为警告；`/remote-exec off` / 切换目标 / `session_shutdown` 时注销服务器并关隧道。
+- B 的 `mcp.json` **不接管、不包装、不注册**。MCP 是外部能力订阅（playwright/搜索/文档等），属于 A 的工具配置，不是目标机器 B 的「环境」。
+- 因此 MCP 工具的网络/本地资源都走 A：playwright 用 A 的 Chrome 与 profile、loopback 指向 A 的 localhost。
+- 远程执行覆盖的是**机器环境**（命令、文件、工具链）；MCP 是外部服务订阅，二者边界清晰。
 
 ## 边界：哪些在 B，哪些在 A
 
 远程执行覆盖的是**机器环境**（命令、文件、工具链），不是**大脑**。分清楚就不算漏：
 
-- **在 B（真远程）**：7 个机器工具 `bash/read/write/edit/ls/find/grep`；B 自己的 `mcp.json` 服务器（经 ssh 包装，进程在 B）。
-- **在 A（大脑侧，正常）**：模型与 pi 本体；`codemode` 的 QuickJS 沙箱（文档明确：无 Node/fs/网络/计时器，只能通过 `tools.*` 调工具——实际动作仍走那 7 个远程工具）；A 自己的 `~/.pi/agent/mcp.json` 服务器（外部能力订阅，属于 A 的工具配置而非目标机器的环境）。
-- **唯一要认账的边界**：A 的 MCP 用的是 A 的网络/本地（playwright 用 A 的 Chrome 与 profile、loopback 指向 A 的 localhost）。要让某个服务在 B 侧跑，就在 B 的 `mcp.json` 里配同款，扩展会把它包装到 B 上。
-- 「敲的命令真在 B 的 CPU 上跑」不受影响：机器工具全在 B；codemode 只是调工具的外壳；MCP 是外部服务订阅。
+- **在 B（真远程）**：7 个机器工具 `bash/read/write/edit/ls/find/grep`。
+- **在 A（大脑侧，正常）**：模型与 pi 本体；`codemode` 的 QuickJS 沙箱（文档明确：无 Node/fs/网络/计时器，只能通过 `tools.*` 调工具——实际动作仍走那 7 个远程工具）；**全部 MCP 服务器**（来自 A 的 `mcp.json`，pi 原样加载，不远端化）。
+- **唯一要认账的边界**：MCP 用的是 A 的网络/本地（playwright 用 A 的 Chrome 与 profile、loopback 指向 A 的 localhost）。B 上跑的服务若要给 agent 用，配在 **A** 的 `mcp.json` 里（必要时经 A 能达的地址暴露）。
+- 「敲的命令真在 B 的 CPU 上跑」不受影响：机器工具全在 B；codemode 只是调工具的外壳；MCP 一律在 A。
 
 ## 环境变量政策
 
@@ -309,14 +307,14 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - **pi-rust 宿主兼容（实测 macOS A → Linux B）**：pi-rust 的扩展宿主 shim 对 `ls`/`find`/`grep` 拒绝自定义 operations（抛 `Custom operations are not supported for the X tool`），且把缺省 timeout 以 JSON `null` 传入。已适配：`ls`/`find`/`grep` 改为克隆 pi 原定义（schema/描述/renderers 不变）只覆盖 `execute()`；`timeout` 统一归一化（非有限正数视为无超时）。7 个工具（bash/read/write/edit/ls/find/grep）在 macOS pi-rust 0.13.9（QuickJS 运行时）→ Linux B 实测全通，`before_agent_start` 无痕提示词注入也生效。
 - **`grep` 需要 B 上有 `rg`**；缺失时报明确错误。
 - **`read` 未实现流式 `createReadStream`**（pi 自动退回 `readFile`，输出一致，仅少流式内存优化）；`detectImageMimeType` 仅对图片扩展名做远端嗅探。
-- **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）；`PI_SESSION_FILE` 在 pathMap 未覆盖时仍原样转发 A 路径；A 的 `mcp.json` 服务器默认留在 A（见[边界](#边界哪些在-b哪些在-a)）。
+- **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）；`PI_SESSION_FILE` 在 pathMap 未覆盖时仍原样转发 A 路径。
 - 数据面脚本与能力探测都已改为显式 `sh -c '<script>'` 执行（不再依赖 B 的登录 shell 方言：zsh 不做未引号变量自切分、未匹配 glob 默认 nomatch 报错、fish/csh 根本无 POSIX 语法等）；因此在 macOS(zsh)、Termux 等环境下稳定。命令面（bash 工具）仍按解析到的 shell / 登录 shell 执行；非 POSIX 登录 shell（fish/csh）下若没装 bash，命令会落到该登录 shell 方言——文件工具不受影响。
 
 **TODO（暂不做 / 小项）**
 
-- [x] **A 侧 Windows 代码适配（已做，单测覆盖）**：`controlMasterSocket(config, platform)` 在 `win32` 时默认返回 `null`（Win32 OpenSSH 不支持 mux）；用户 `sshArgs` 显式给了 `ControlMaster`/`ControlPath` 时尊重用户（不再叠加我们的选项）；`buildSshArgs` 同样接受 `platform` 参数；新增 `PI_REMOTE_EXEC_SSH_BIN` 覆盖 ssh 客户端（含 remote-grep / remote-mcp 的 ssh 调用）；`mapPath` 补单测 `C:\proj` → `/home/x/proj` 与 `C:\proj` → `D:\work`。smoke:config 新增 9 项。
+- [x] **A 侧 Windows 代码适配（已做，单测覆盖）**：`controlMasterSocket(config, platform)` 在 `win32` 时默认返回 `null`（Win32 OpenSSH 不支持 mux）；用户 `sshArgs` 显式给了 `ControlMaster`/`ControlPath` 时尊重用户（不再叠加我们的选项）；`buildSshArgs` 同样接受 `platform` 参数；新增 `PI_REMOTE_EXEC_SSH_BIN` 覆盖 ssh 客户端（含 remote-grep 的 ssh 调用）；`mapPath` 补单测 `C:\proj` → `/home/x/proj` 与 `C:\proj` → `D:\work`。smoke:config 新增 9 项。
 - [x] **A 侧 macOS / pi-rust 验收（已做）**：macOS 作为 A（大脑）用 pi-rust 0.13.9 加载本扩展，B = 本 Linux 机（`laptop`，192.168.31.204），7 个工具全部远端执行成功，无痕提示词也生效；顺带修了 pi-rust shim 的两处兼容坑（见上行）。
-- [ ] **A 侧 Windows 真机验收（待有 Windows 主机时做）**：多行/含引号/中文的远端脚本作为单个 argv 经 Node→CreateProcess→ssh.exe 是否原样直达 B（备选：base64 单行传 / stdin）；pi 在 Windows 上的 win32 路径解析 + 错误信息显示 B 侧路径；`remote-mcp` 的 ssh 包装与 `-L` 隧道在 Windows A；测试矩阵补 A×B（Windows A → Linux 容器 / Windows B）。验收：Windows A 上 `smoke:readonly` + write/read/bash 冒烟，无 ControlMaster 报错。
+- [ ] **A 侧 Windows 真机验收（待有 Windows 主机时做）**：多行/含引号/中文的远端脚本作为单个 argv 经 Node→CreateProcess→ssh.exe 是否原样直达 B（备选：base64 单行传 / stdin）；pi 在 Windows 上的 win32 路径解析 + 错误信息显示 B 侧路径；测试矩阵补 A×B（Windows A → Linux 容器 / Windows B）。验收：Windows A 上 `smoke:readonly` + write/read/bash 冒烟，无 ControlMaster 报错。
 - [ ] **远端 `powershell` 工具**（可选，暂不做）：若要让 Windows 目标也有原生 PowerShell 语义，需照 pi 源码单独出一层——`createPowerShellToolDefinition` + 远端 `PowerShellOperations`（`PS>` 提示符、snippet/guidelines、`getPowerShellConfig()` 的 pwsh 优先解析、UTF-8 输出前缀、PS 5.1 退出码后缀）。属于**新工具**（改工具表/提示词），非当前「无感=与 A 上 pi 内置一致」口径；当前 Windows 用嵌套 `powershell -Command` 即可。
 - [x] **Git Bash 探测补 `git var GIT_SHELL_PATH`**（覆盖非标准盘符安装）：Windows PowerShell 探针按 pi 同款顺序 ①标准安装路径 → ②`git.exe var GIT_SHELL_PATH` 推导 `<root>\bin\bash.exe` → ③PATH 上 bash（排除 System32 WSL 启动器）；探针脚本 `powershellProbeScript()` 已导出，可在任意 OS 的 pwsh 上单测（smoke 已断言 PIREMOTE_PS_OK / rg= / gitbash=）。能力探测（POSIX 探针）也改走 `runPosixScript`（fish/csh 登录 shell 下也能探测）。
 - [ ] **adb transport**（未来）：不是 OS 类型而是另一种传输层；若做，需补 `head -c` 能力位（旧 Android toolbox 只支持 `-n`，图像嗅探需 `dd` 兼容）。
@@ -337,7 +335,6 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - [x] **grep 远端化**（execute 覆盖）：远端 `rg --json` + pi 同款解析/格式化；POSIX/PowerShell 双后端；与本地 grep 逐行对比一致
 - [x] **手动开关 + 自动发现加载**：默认惰性；`/remote-exec on/off/status` 运行时切换；`--remote-exec` flag；env；自动发现目录 manifest
 - [x] **无痕提示词回灌**：B 的 cwd/AGENTS.md/skills → 原版 `systemPromptOptions` 字段（不造新 section）；双后端
-- [x] **MCP 远端化**：B 的 `mcp.json` 服务器经 ssh 包装/隧道跑在 B（官方 `registerMcpServer`）；A 同名优先跳过
 - [x] **真机 Windows 命令面（Git Bash，零配置）**：自动探测 Git Bash；PS 包装 + 退出码传播 + CLIXML 压制；真机 bash 5.3 语义全过
 - [x] **目标管理器**：ssh config 与扩展档案两层；`/remote-exec ls`（别名+到达方式+档案）、`setup` 键值落盘、裸别名开启、假名切换清理；`pi.appendEntry` 打会话目标标签
 - [x] **中止/超时修复**：`exit` 收敛 + 拆 mux master；abort 30.7s → 2.0s
@@ -357,7 +354,6 @@ npm run smoke        # bash 工具远端冒烟（含 abort / ControlMaster 关�
 npm run smoke:config # 纯单元：env 解析、档案、命令面脚本构建器（无需 SSH）
 npm run smoke:ssh-config # ssh config 解析器单测（Host/Include/通配/大小写）
 npm run smoke:profile -- root@localhost 2222  # 远端 prompt 输入采集（AGENTS.md/skills）
-npm run smoke:mcp    # MCP 远端化：合并/规划规则 + SSH 集成（隧道、stdio 进程落 B）
 npm run smoke:file   # read/write/edit/ls/find/grep 端到端（走 pi 真实工具定义）
 npm run smoke:readonly -- redmi-phone        # 只读探测（不写目标）：能力/bash/read/ls/find
 npm run smoke:ext    # 扩展注册 + 无感元数据一致性 + 端到端执行
@@ -368,7 +364,7 @@ bash test/musl-suite.sh 2222   # 起 alpine:3.20 容器 → 跑全量（有 bash
 - **任意 SSH 目标都能跑**：`smoke:file` / `smoke:readonly` / `smoke:*` 第一个参数是 ssh 目标，第二个是端口（如 `node test/smoke-file-ops.ts redmi-phone`）。Android/Termux 没有 `/tmp` 时用 `PIREMOTE_TEST_REMOTE_DIR=$HOME/pire-smoke node test/smoke-file-ops.ts redmi-phone` 指定远端 scratch 目录；远端无 `rg` 时 grep 测试自动 skip 并计数。`smoke:readonly` 后端无关：POSIX 与 Windows 目标都自动选路径（`/etc/hosts` vs `C:/Windows/…`）；Windows 目标无 POSIX shell 时 bash 段自动 skip；本地可用 `PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=<pwsh>` 模拟 PowerShell 车道（已在 Linux pwsh 上验过 22 项）。`smoke:file` 也做了 Windows 目标适配：EACCES/symlink 段按 `caps` 跳过、CRLF/路径断言走后端无关的 read ops、清理用 PowerShell（Windows 目标请设 `PIREMOTE_TEST_REMOTE_DIR=C:/Users/<you>/pire-smoke`）。`smoke:profile` 同样后端无关：fixture 直接经扩展 write ops 上传（不依赖 B 有 tar/heredoc；POSIX 取 `$TMPDIR`→`/tmp`→`$HOME`，Windows 取 `%TEMP%`），路径断言归一化分隔符。
 - **`test/musl-suite.sh`** 沉淀了 alpine 容器验收：自动拉镜像、装 openssh/bash/ripgrep、用 `docker exec -i` 注公钥、起 sshd、等就绪、跑全套（含卸掉 bash 的 ash 回退），最后删容器。
 
-`test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 7 个场景：① `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；⑦ MCP——B 的 `mcp.json` 服务器被注册且 `mcp__*` 工具调用真正落 B。断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
+`test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 6 个场景：① `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
 
 **最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装 + PS 探针脚本）✓；file 65（localhost POSIX/pwsh）[注：musl 63 / Termux 55 / macOS]；readonly 22（localhost / musl / Termux / macOS / laptop / redmi-debian / huawei-debian3） + pwsh 后端模拟 22；config 78；ssh-config 20；profile 14（含 macOS zsh）；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器、macOS）。双后端 / musl 容器（有 bash、无 bash）/ Termux / macOS / 多台真实目标全绿。
 
