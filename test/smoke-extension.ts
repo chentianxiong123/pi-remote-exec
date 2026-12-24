@@ -36,8 +36,20 @@ const sshArgs = [
 ].join(" ");
 
 process.env.PI_REMOTE_EXEC_HOST = host;
-process.env.PI_REMOTE_EXEC_SSH_ARGS = sshArgs;
-process.env.PI_REMOTE_EXEC_PATH_MAP = "/ext-work=/tmp/ext-work";
+// Transport override: the adb lane is exercised against a real device with
+// PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>.
+if (process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb") {
+	process.env.PI_REMOTE_EXEC_TRANSPORT = "adb";
+	delete process.env.PI_REMOTE_EXEC_SSH_ARGS;
+	if (process.env.PIREMOTE_TEST_ADB_SERIAL?.trim())
+		process.env.PI_REMOTE_EXEC_ADB_SERIAL = process.env.PIREMOTE_TEST_ADB_SERIAL.trim();
+} else {
+	process.env.PI_REMOTE_EXEC_SSH_ARGS = sshArgs;
+}
+// Target-agnostic remote scratch dir (read-only-root targets like Termux/adb
+// devices override it with PIREMOTE_TEST_REMOTE_DIR).
+const remoteExtWork = process.env.PIREMOTE_TEST_REMOTE_DIR?.trim() || "/tmp/ext-work";
+process.env.PI_REMOTE_EXEC_PATH_MAP = `/ext-work=${remoteExtWork}`;
 // Isolate the per-host config file: point the extension's own dir at an empty temp dir so a real
 // ~/.pi/pi-remote-exec/config.json on the test machine can't influence results.
 const extHome = mkdtempSync(join(tmpdir(), "pire-ext-home-"));
@@ -383,7 +395,7 @@ spawnSync(
 		"StrictHostKeyChecking=no",
 		...(port ? ["-p", port] : []),
 		host,
-		"rm -rf /tmp/ext-work",
+		`rm -rf ${remoteExtWork}`,
 	],
 	{ stdio: "ignore" },
 );

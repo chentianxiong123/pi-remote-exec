@@ -209,8 +209,9 @@ export default function (pi: ExtensionAPI) {
 		const source = activeShellSource ?? (config.remoteShell ? "env" : undefined);
 		const shellLabel = source ? `${shell} (${source})` : shell;
 		const rg = caps.hasRg ? "rg" : "no-rg";
+		const transport = config.transport === "adb" ? "adb" : "ssh";
 		ctx.ui.notify(
-			`pi-remote-exec: bash/read/write/edit/ls/find/grep → ${config.host} [os=${caps.os} shell=${shellLabel} backend=${backend} ${rg}]`,
+			`pi-remote-exec: bash/read/write/edit/ls/find/grep → ${config.host} [transport=${transport} os=${caps.os} shell=${shellLabel} backend=${backend} ${rg}]`,
 			"info",
 		);
 		if (!caps.hasRg) {
