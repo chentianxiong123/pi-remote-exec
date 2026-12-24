@@ -389,7 +389,8 @@ export function powershellProbeScript(): string {
 		`  $git = Get-Command git.exe -ErrorAction SilentlyContinue`,
 		`  if ($git) {`,
 		`    try {`,
-		`      $gs = (& $git.Source var GIT_SHELL_PATH 2>$null | Out-String).Trim()`,
+		// Normalize separators first: git may print the path with forward slashes (pi does the same).
+		`      $gs = (& $git.Source var GIT_SHELL_PATH 2>$null | Out-String).Trim().Replace('/', '\\')`,
 		`      $suf = '\\usr\\bin\\sh.exe'`,
 		`      if ($gs -and $gs.ToLower().EndsWith($suf)) {`,
 		`        $cand = Join-Path ($gs.Substring(0, $gs.Length - $suf.Length)) 'bin\\bash.exe'`,

@@ -342,6 +342,8 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 						].join("\n");
 					}
 
+					// Bind to POSIX sh instead of the login shell (zsh/fish differ in syntax/semantics).
+					remoteScript = `sh -c ${quote(remoteScript)}`;
 					const child = spawn(sshProgram(), [...buildSshArgs(config), config.host, remoteScript], {
 						stdio: ["ignore", "pipe", "pipe"],
 					});
