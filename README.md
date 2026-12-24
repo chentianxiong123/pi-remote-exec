@@ -321,6 +321,7 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - [x] **codemode 无需改代码即可远端**：QuickJS 沙箱内 `tools.bash/read/write` 所有实际动作落到 B
 - [x] **macOS 验收（Darwin 24 / macOS 15 / zsh 登录 shell / bash 3.2）**：readonly 22 ✓、remote-ops ✓、file 54 ✓（无 rg 跳 grep）、profile 14 ✓、mcp 33+1skip ✓、ext 105 ✓、e2e 48 ✓。发现并修两个 zsh 兼容 bug：① `for n in $CAND`（zsh 不对未引号变量做词切分）→ 改成字面量列表；② zsh 默认 `nomatch`，未匹配 glob 报错终止脚本 → 数据面脚本统一改走 `sh -c '<script>'`（runPosixScript），不再依赖登录 shell 方言
 - [x] **更多真实目标验收**：laptop（本机）、redmi-debian（手机上 proot Debian）、huawei-debian3（手机上 proot Debian）— readonly 22 全绿；file 62（redmi-debian）/ 52（huawei-debian3 无 rg 跳 grep）；profile 14 ✓、mcp 37 ✓、ext 105 ✓、e2e 48 ✓（两台 proot 均过）；能力探测也改走 `sh -c`（探测不再受登录 shell 方言影响）
+- [x] **PowerShell 后端 find 递归枚举修复**：`remoteListEntries` 的 PS 分支从 `[IO.Directory]::GetFileSystemEntries(..., AllDirectories)` 改为显式栈 + 逐目录 try/catch（一个 ACL 限制的子目录不再让整次 find 报 EACCES；reparse point 只列出不递归）；根目录不可读仍报 EACCES。`smoke:readonly` 改为后端无关（POSIX/Windows 路径、无 POSIX shell 时 skip bash 段），并在 Linux pwsh 模拟的 PowerShell 车道跑通 22 项
 
 ## 开发与测试
 
@@ -339,12 +340,12 @@ npm run smoke:e2e -- root@localhost 2222   # 真实 pi 进程（--print + mock L
 bash test/musl-suite.sh 2222   # 起 alpine:3.20 容器 → 跑全量（有 bash + 无 bash 两轮）→ 删容器
 ```
 
-- **任意 SSH 目标都能跑**：`smoke:file` / `smoke:readonly` / `smoke:*` 第一个参数是 ssh 目标，第二个是端口（如 `node test/smoke-file-ops.ts redmi-phone`）。Android/Termux 没有 `/tmp` 时用 `PIREMOTE_TEST_REMOTE_DIR=$HOME/pire-smoke node test/smoke-file-ops.ts redmi-phone` 指定远端 scratch 目录；远端无 `rg` 时 grep 测试自动 skip 并计数。
+- **任意 SSH 目标都能跑**：`smoke:file` / `smoke:readonly` / `smoke:*` 第一个参数是 ssh 目标，第二个是端口（如 `node test/smoke-file-ops.ts redmi-phone`）。Android/Termux 没有 `/tmp` 时用 `PIREMOTE_TEST_REMOTE_DIR=$HOME/pire-smoke node test/smoke-file-ops.ts redmi-phone` 指定远端 scratch 目录；远端无 `rg` 时 grep 测试自动 skip 并计数。`smoke:readonly` 后端无关：POSIX 与 Windows 目标都自动选路径（`/etc/hosts` vs `C:/Windows/…`）；Windows 目标无 POSIX shell 时 bash 段自动 skip；本地可用 `PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=<pwsh>` 模拟 PowerShell 车道（已在 Linux pwsh 上验过 22 项）。
 - **`test/musl-suite.sh`** 沉淀了 alpine 容器验收：自动拉镜像、装 openssh/bash/ripgrep、用 `docker exec -i` 注公钥、起 sshd、等就绪、跑全套（含卸掉 bash 的 ash 回退），最后删容器。
 
 `test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 7 个场景：① `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；⑦ MCP——B 的 `mcp.json` 服务器被注册且 `mcp__*` 工具调用真正落 B。断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
 
-**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装 + PS 探针脚本）✓；file 64（localhost POSIX/pwsh）[注：musl 62 / Termux、macOS 54]；readonly 22（localhost / musl / Termux / macOS / laptop / redmi-debian / huawei-debian3）；config 78；ssh-config 20；profile 14（含 macOS zsh）；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器、macOS）。双后端 / musl 容器（有 bash、无 bash）/ Termux / macOS / 多台真实目标全绿。
+**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装 + PS 探针脚本）✓；file 64（localhost POSIX/pwsh）[注：musl 62 / Termux、macOS 54]；readonly 22（localhost / musl / Termux / macOS / laptop / redmi-debian / huawei-debian3） + pwsh 后端模拟 22；config 78；ssh-config 20；profile 14（含 macOS zsh）；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器、macOS）。双后端 / musl 容器（有 bash、无 bash）/ Termux / macOS / 多台真实目标全绿。
 
 ---
 

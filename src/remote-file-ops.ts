@@ -484,11 +484,24 @@ async function remoteListEntries(config: RemoteExecConfig, absolutePath: string)
 			`$p = ${psQuote(remotePath)}`,
 			`if (-not (Test-Path -LiteralPath $p)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
 			`if (-not (Test-Path -LiteralPath $p -PathType Container)) { [Console]::Error.WriteLine('PI_REMOTE_ERR:ENOENT'); exit 1 }`,
-			`try { $items = [IO.Directory]::GetFileSystemEntries($p, '*', [IO.SearchOption]::AllDirectories) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
+			// Root must be listable; otherwise EACCES (parity with the POSIX branch).
+			`try { $null = [IO.Directory]::GetFileSystemEntries($p) } catch { [Console]::Error.WriteLine('PI_REMOTE_ERR:EACCES'); exit 1 }`,
 			`$base = $p.TrimEnd([char[]]@('\\', '/'))`,
-			`foreach ($e in $items) {`,
-			`  $rel = $e.Substring($base.Length).TrimStart([char[]]@('\\', '/'))`,
-			`  [Console]::Out.WriteLine($rel.Replace('\\', '/'))`,
+			// Explicit stack with a try/catch per directory: an ACL-restricted subfolder is skipped like
+			// fd does, instead of aborting the whole walk as GetFileSystemEntries(..., AllDirectories)
+			// did. Reparse points (junctions/symlinks) are listed but not descended into (no loops).
+			`$stack = New-Object System.Collections.Stack`,
+			`$stack.Push($p)`,
+			`while ($stack.Count -gt 0) {`,
+			`  $d = $stack.Pop()`,
+			`  try { $entries = [IO.Directory]::GetFileSystemEntries($d) } catch { continue }`,
+			`  foreach ($e in $entries) {`,
+			`    $rel = $e.Substring($base.Length).TrimStart([char[]]@('\\', '/'))`,
+			`    [Console]::Out.WriteLine($rel.Replace('\\', '/'))`,
+			`    $isDir = $false; $isLink = $false`,
+			`    try { $a = [IO.File]::GetAttributes($e); $isDir = (($a -band [IO.FileAttributes]::Directory) -ne 0); $isLink = (($a -band [IO.FileAttributes]::ReparsePoint) -ne 0) } catch {}`,
+			`    if ($isDir -and -not $isLink) { $stack.Push($e) }`,
+			`  }`,
 			`}`,
 		].join("\n");
 		const result = await runPowerShell(config, script, { timeout: LIST_TIMEOUT });
