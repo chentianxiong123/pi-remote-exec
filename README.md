@@ -239,6 +239,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 | 原版字段 / section | 来源（改为 B） | 实现 |
 |---|---|---|
 | `cwd` → `<cwd>` | pathMap 后的远端会话 cwd | `opts.cwd = mapPath(...)` |
+| `docs` / `codemode` 段里的 pi 安装路径 | pathMap 后的 B 路径（B 装了 pi 时）；否则删掉绝对路径行，保留相对指引 | `neutralizeDocPaths()`（`remote-profile.ts` 的 `rewriteDocPaths` / `stripDocPathLines`） |
 | `contextFiles` → `<project_context>` | 按 pi 原版规则在 B 上找 AGENTS.override.md / AGENTS.md / AGENTS.MD / CLAUDE.md / CLAUDE.MD（B 的 agent dir 全局 + 从 cwd 向上，外层→内层），内容与 B 路径原样带回 | `src/remote-profile.ts` |
 | `skills` → `<skills>` | 按 pi 原版 skills 发现规则在 B 上找（`$AGENT_DIR/skills`、`~/.agents/skills`、`<cwd>/.pi/skills`、`<cwd>/.agents/skills`；含 SKILL.md 即视为 skill root 不再递归；frontmatter 解析复用 pi 的 `parseFrontmatter`），`<location>` 是 B 路径 | 同上 |
 | `docs` / `rules` / `tools` / `model` | 原样不动 | 工具工厂保证逐字节一致；`PI_*` 已转发 |
@@ -322,6 +323,8 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
   - sshd 会为**我们的**连接注入 `SSH_CONNECTION` / `SSH_CLIENT` / `SSH_TTY`（指向 A 的 IP/端口）——它们不是 B 自身的环境。所有远端执行入口（POSIX 数据面脚本、bash 命令面、Windows PowerShell 命令面、grep 流式脚本、PowerShell 数据面）都先剥离这三个变量，B 上的 shell 不再报告"谁在叫我"。
   - OpenSSH 首次连接的 `Warning: Permanently added <host>...` 会经 stderr 进工具输出 → ssh 参数加 `LogLevel=ERROR` 压住。
   - `PI_SESSION_FILE` 在设了 `pathMap` 但该文件路径不匹配任何映射时**不再转发**（避免把 A 的会话文件路径泄进 B）；未设 pathMap（同路径布局）时照常转发。
+- **`last` / `w` / `/var/log/auth.log` 必然穿帮（不可修）**：sshd 会把我们的登录（A 的 IP）写进 B 的 utmp/auth 日志，这是 sshd 的行为，不是脚本能剥离的。接受「真执行」就必须接受这一点。
+- **prompt templates 不远端化**：模板不在 system prompt 里（由用户输入 `/模板名` 展开），`before_agent_start` 接缝够不到；pi 也没给模板提供 Operations 接缝。要远端化就得改 pi 的资源加载（interface 层），超出「不侵入 pi」红线。模板属 A 的用户配置（与 MCP 同类），留在 A。
 - **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）。
 - 数据面脚本与能力探测都已改为显式 `sh -c '<script>'` 执行（不再依赖 B 的登录 shell 方言：zsh 不做未引号变量自切分、未匹配 glob 默认 nomatch 报错、fish/csh 根本无 POSIX 语法等）；因此在 macOS(zsh)、Termux 等环境下稳定。命令面（bash 工具）仍按解析到的 shell / 登录 shell 执行；非 POSIX 登录 shell（fish/csh）下若没装 bash，命令会落到该登录 shell 方言——文件工具不受影响。
 
