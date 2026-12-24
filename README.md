@@ -345,7 +345,7 @@ bash test/musl-suite.sh 2222   # 起 alpine:3.20 容器 → 跑全量（有 bash
 
 `test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 7 个场景：① `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；⑦ MCP——B 的 `mcp.json` 服务器被注册且 `mcp__*` 工具调用真正落 B。断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
 
-**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装 + PS 探针脚本）✓；file 64（localhost POSIX/pwsh）[注：musl 62 / Termux、macOS 54]；readonly 22（localhost / musl / Termux / macOS / laptop / redmi-debian / huawei-debian3） + pwsh 后端模拟 22；config 78；ssh-config 20；profile 14（含 macOS zsh）；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器、macOS）。双后端 / musl 容器（有 bash、无 bash）/ Termux / macOS / 多台真实目标全绿。
+**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装 + PS 探针脚本）✓；file 65（localhost POSIX/pwsh）[注：musl 63 / Termux 55 / macOS]；readonly 22（localhost / musl / Termux / macOS / laptop / redmi-debian / huawei-debian3） + pwsh 后端模拟 22；config 78；ssh-config 20；profile 14（含 macOS zsh）；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器、macOS）。双后端 / musl 容器（有 bash、无 bash）/ Termux / macOS / 多台真实目标全绿。
 
 ---
 

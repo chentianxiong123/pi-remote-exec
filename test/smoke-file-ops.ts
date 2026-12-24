@@ -253,6 +253,24 @@ async function main() {
 	const f7 = await findTool.execute("f7", { pattern: "*", path: "nope-dir" }, undefined, undefined, ctx).catch((e) => e);
 	expect(String(f7).includes("Path not found"), "find missing path errors", String(f7));
 
+	// A symlink pointing back up the tree must be listed but not descended into (no infinite loop).
+	// Skipped on real Windows where symlink creation needs extra privileges.
+	if (caps.os !== "Windows") {
+		console.log(`\n=== find does not follow symlink dirs ===`);
+		const mk = await bashOps.exec("mkdir -p loopdir/a && ln -sfn .. loopdir/a/back", "/pi-work", { onData: () => {} });
+		if (mk.exitCode === 0) {
+			const lr = await findTool.execute("f8", { pattern: "**/*", path: "loopdir" }, undefined, undefined, ctx);
+			const loopNames = names(lr);
+			expect(
+				loopNames.includes("a/back") && loopNames.length <= 4,
+				"find lists symlink entry but does not recurse into it (no loop)",
+				loopNames.join(","),
+			);
+		} else {
+			console.log("  SKIP  symlink loop test (ln -s failed on this host)");
+		}
+	}
+
 	if (!caps.hasRg) {
 		console.log(`\n=== grep ===\n  SKIP  remote has no rg — skipping remote grep checks`);
 	} else {
