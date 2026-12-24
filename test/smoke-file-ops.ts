@@ -19,7 +19,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-process.env.PI_CODING_AGENT_DIR ??= mkdtempSync(join(tmpdir(), "pire-agent-"));
+if (!process.env.PI_CODING_AGENT_DIR) {
+	const ownAgentDir = mkdtempSync(join(tmpdir(), "pire-agent-"));
+	process.env.PI_CODING_AGENT_DIR = ownAgentDir;
+	process.on("exit", () => rmSync(ownAgentDir, { recursive: true, force: true }));
+}
 
 const {
 	createEditToolDefinition,

@@ -8,6 +8,7 @@
  *
  * Usage: node test/smoke-extension.ts [ssh-target] [port]
  */
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -39,7 +40,8 @@ process.env.PI_REMOTE_EXEC_SSH_ARGS = sshArgs;
 process.env.PI_REMOTE_EXEC_PATH_MAP = "/ext-work=/tmp/ext-work";
 // Isolate the per-host config file: point the extension's own dir at an empty temp dir so a real
 // ~/.pi/pi-remote-exec/config.json on the test machine can't influence results.
-process.env.PI_REMOTE_EXEC_HOME = mkdtempSync(join(tmpdir(), "pire-ext-home-"));
+const extHome = mkdtempSync(join(tmpdir(), "pire-ext-home-"));
+process.env.PI_REMOTE_EXEC_HOME = extHome;
 if (process.env.PIREMOTE_TEST_BACKEND) process.env.PI_REMOTE_EXEC_BACKEND = process.env.PIREMOTE_TEST_BACKEND;
 if (process.env.PIREMOTE_TEST_PWSH) process.env.PI_REMOTE_EXEC_POWERSHELL = process.env.PIREMOTE_TEST_PWSH;
 
@@ -368,5 +370,23 @@ console.log("\n=== target manager: ls / setup / bare alias ===");
 		rmSync(homeDir, { recursive: true, force: true });
 	}
 }
+
+// Leave no artifacts behind: remove the remote scratch dir and local temp dirs.
+spawnSync(
+	"ssh",
+	[
+		"-o",
+		"BatchMode=yes",
+		"-o",
+		"UserKnownHostsFile=/dev/null",
+		"-o",
+		"StrictHostKeyChecking=no",
+		...(port ? ["-p", port] : []),
+		host,
+		"rm -rf /tmp/ext-work",
+	],
+	{ stdio: "ignore" },
+);
+rmSync(extHome, { recursive: true, force: true });
 
 console.log(`\nALL EXTENSION SMOKE TESTS PASSED (${passed} checks)`);
