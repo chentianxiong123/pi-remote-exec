@@ -34,7 +34,9 @@ const sshArgList = [
 	...(port === "22" ? [] : ["-p", port]),
 ];
 const sshArgs = sshArgList.join(" ");
-const E2E_DIR = "/tmp/pi-e2e-work";
+// Target-agnostic scratch dir: overridable for hosts whose root fs is read-only
+// (Termux) or whose /tmp is unusable; defaults to the POSIX /tmp.
+const E2E_DIR = process.env.PIREMOTE_TEST_REMOTE_DIR?.trim() || "/tmp/pi-e2e-work";
 
 type Scenario = "basic" | "codemode" | "rpc";
 type ExtensionMode = "flag" | "discovered";
