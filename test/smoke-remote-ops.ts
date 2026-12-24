@@ -9,7 +9,7 @@
 // Import the .ts source directly: this standalone test runs under Node's type-stripping, which does
 // not rewrite `.js` specifiers to `.ts` (pi's own extension loader does that at runtime).
 import { existsSync } from "node:fs";
-import { closeControlMaster, controlMasterSocket, createRemoteBashOperations } from "../src/remote-ops.ts";
+import { closeControlMaster, controlMasterSocket, createRemoteBashOperations, powershellProbeScript, runPowerShell } from "../src/remote-ops.ts";
 
 const host = process.argv[2] ?? "localhost";
 const port = process.argv[3];
@@ -203,6 +203,25 @@ async function main() {
 				quoteOut.includes("loop-2"),
 			"PS-wrapped shell preserves double quotes, $(), semicolons, unicode, multiline",
 			JSON.stringify(quoteOut),
+		);
+
+		// The Windows capability-probe script (rg detection + Git Bash via standard paths / git var /
+		// PATH) must run cleanly on PowerShell — validates syntax/flow without a Windows machine.
+		const probeConfig = {
+			host,
+			sshArgs,
+			powershellPath: process.env.PIREMOTE_TEST_PWSH,
+			controlMaster: false,
+		} as any;
+		const probeRes = await runPowerShell(probeConfig, powershellProbeScript(), { timeout: 20 });
+		const probeOut = probeRes.stdout.toString("utf8");
+		expect(
+			probeRes.exitCode === 0 &&
+				probeOut.includes("PIREMOTE_PS_OK") &&
+				/^rg=(yes|no)\s*$/m.test(probeOut) &&
+				/^gitbash=.*$/m.test(probeOut),
+			"PowerShell capability probe script runs (PIREMOTE_PS_OK / rg= / gitbash=)",
+			`${probeRes.exitCode} ${JSON.stringify(probeOut)}`,
 		);
 	}
 

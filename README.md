@@ -286,14 +286,14 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - **`grep` 需要 B 上有 `rg`**；缺失时报明确错误。
 - **`read` 未实现流式 `createReadStream`**（pi 自动退回 `readFile`，输出一致，仅少流式内存优化）；`detectImageMimeType` 仅对图片扩展名做远端嗅探。
 - **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）；`PI_SESSION_FILE` 在 pathMap 未覆盖时仍原样转发 A 路径；A 的 `mcp.json` 服务器默认留在 A（见[边界](#边界哪些在-b哪些在-a)）。
-- 数据面脚本已改为显式 `sh -c '<script>'` 执行（不再依赖 B 的登录 shell 方言：zsh 不做未引号变量自切分、未匹配 glob 默认 nomatch 报错等）；因此在 macOS(zsh)、Termux 等环境下稳定。命令面（bash 工具）仍按解析到的 shell / 登录 shell 执行；非 POSIX 登录 shell（fish/csh）下若没装 bash，命令会落到该登录 shell 方言（如 fish 不认 POSIX 语法）——文件工具不受影响。
+- 数据面脚本与能力探测都已改为显式 `sh -c '<script>'` 执行（不再依赖 B 的登录 shell 方言：zsh 不做未引号变量自切分、未匹配 glob 默认 nomatch 报错、fish/csh 根本无 POSIX 语法等）；因此在 macOS(zsh)、Termux 等环境下稳定。命令面（bash 工具）仍按解析到的 shell / 登录 shell 执行；非 POSIX 登录 shell（fish/csh）下若没装 bash，命令会落到该登录 shell 方言——文件工具不受影响。
 
 **TODO（暂不做 / 小项）**
 
 - [x] **A 侧 Windows 代码适配（已做，单测覆盖）**：`controlMasterSocket(config, platform)` 在 `win32` 时默认返回 `null`（Win32 OpenSSH 不支持 mux）；用户 `sshArgs` 显式给了 `ControlMaster`/`ControlPath` 时尊重用户（不再叠加我们的选项）；`buildSshArgs` 同样接受 `platform` 参数；新增 `PI_REMOTE_EXEC_SSH_BIN` 覆盖 ssh 客户端（含 remote-grep / remote-mcp 的 ssh 调用）；`mapPath` 补单测 `C:\proj` → `/home/x/proj` 与 `C:\proj` → `D:\work`。smoke:config 新增 9 项。
 - [ ] **A 侧 Windows 真机验收（待有 Windows 主机时做）**：多行/含引号/中文的远端脚本作为单个 argv 经 Node→CreateProcess→ssh.exe 是否原样直达 B（备选：base64 单行传 / stdin）；pi 在 Windows 上的 win32 路径解析 + 错误信息显示 B 侧路径；`remote-mcp` 的 ssh 包装与 `-L` 隧道在 Windows A；测试矩阵补 A×B（Windows A → Linux 容器 / Windows B）。验收：Windows A 上 `smoke:readonly` + write/read/bash 冒烟，无 ControlMaster 报错。
 - [ ] **远端 `powershell` 工具**（可选，暂不做）：若要让 Windows 目标也有原生 PowerShell 语义，需照 pi 源码单独出一层——`createPowerShellToolDefinition` + 远端 `PowerShellOperations`（`PS>` 提示符、snippet/guidelines、`getPowerShellConfig()` 的 pwsh 优先解析、UTF-8 输出前缀、PS 5.1 退出码后缀）。属于**新工具**（改工具表/提示词），非当前「无感=与 A 上 pi 内置一致」口径；当前 Windows 用嵌套 `powershell -Command` 即可。
-- [ ] **Git Bash 探测补 `git var GIT_SHELL_PATH`**（覆盖非标准盘符安装）。
+- [x] **Git Bash 探测补 `git var GIT_SHELL_PATH`**（覆盖非标准盘符安装）：Windows PowerShell 探针按 pi 同款顺序 ①标准安装路径 → ②`git.exe var GIT_SHELL_PATH` 推导 `<root>\bin\bash.exe` → ③PATH 上 bash（排除 System32 WSL 启动器）；探针脚本 `powershellProbeScript()` 已导出，可在任意 OS 的 pwsh 上单测（smoke 已断言 PIREMOTE_PS_OK / rg= / gitbash=）。能力探测（POSIX 探针）也改走 `runPosixScript`（fish/csh 登录 shell 下也能探测）。
 - [ ] **adb transport**（未来）：不是 OS 类型而是另一种传输层；若做，需补 `head -c` 能力位（旧 Android toolbox 只支持 `-n`，图像嗅探需 `dd` 兼容）。
 - [ ] **持久 helper 协议**（可选长线）：进一步提速、获得真 errno、在远程侧原生管进程树。
 - [ ] **真机 B 验收**：物理第二台机器（当前用容器 / 本机 sshd 代 B）；WSL 发行版场景（当前 B 机 WSL 无发行版）。
@@ -319,7 +319,8 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - [x] **实测问题修复 + musl 全量回归**：PS 5.1 引号吞命令（改临时文件）、错误路径显示 B 侧、Windows 绝对路径解包；alpine 容器 file 57（有/无 bash 均绿）、remote-ops ✓、profile 14 ✓、mcp 33+1skip、ext 105 ✓、e2e 48 ✓
 - [x] **只读实测**（meilan-phone1 / 192.168.31.213，全程零写入）：23/23 通过，并修复 POSIX readdir 缺失 ENOENT 码
 - [x] **codemode 无需改代码即可远端**：QuickJS 沙箱内 `tools.bash/read/write` 所有实际动作落到 B
-- [x] **macOS 验收（Darwin 24 / macOS 15 / zsh 登录 shell / bash 3.2）**：readonly 22 ✓、remote-ops ✓、file 51 ✓（无 rg 跳 grep）、profile 14 ✓、mcp 33+1skip ✓、ext 105 ✓、e2e 48 ✓。发现并修两个 zsh 兼容 bug：① `for n in $CAND`（zsh 不对未引号变量做词切分）→ 改成字面量列表；② zsh 默认 `nomatch`，未匹配 glob 报错终止脚本 → 数据面脚本统一改走 `sh -c '<script>'`（runPosixScript），不再依赖登录 shell 方言
+- [x] **macOS 验收（Darwin 24 / macOS 15 / zsh 登录 shell / bash 3.2）**：readonly 22 ✓、remote-ops ✓、file 54 ✓（无 rg 跳 grep）、profile 14 ✓、mcp 33+1skip ✓、ext 105 ✓、e2e 48 ✓。发现并修两个 zsh 兼容 bug：① `for n in $CAND`（zsh 不对未引号变量做词切分）→ 改成字面量列表；② zsh 默认 `nomatch`，未匹配 glob 报错终止脚本 → 数据面脚本统一改走 `sh -c '<script>'`（runPosixScript），不再依赖登录 shell 方言
+- [x] **更多真实目标验收**：laptop（本机）、redmi-debian（手机上 proot Debian）、huawei-debian3（手机上 proot Debian）— readonly 22 全绿；file 62（redmi-debian）/ 52（huawei-debian3 无 rg 跳 grep）；能力探测也改走 `sh -c`（探测不再受登录 shell 方言影响）
 
 ## 开发与测试
 
@@ -343,7 +344,7 @@ bash test/musl-suite.sh 2222   # 起 alpine:3.20 容器 → 跑全量（有 bash
 
 `test/integration-pi-e2e.ts` 会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 7 个场景：① `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；⑦ MCP——B 的 `mcp.json` 服务器被注册且 `mcp__*` 工具调用真正落 B。断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
 
-**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装）✓；file 64（localhost POSIX/pwsh）[注：musl 59 / Termux、macOS 51]；readonly 22（localhost / musl / Termux / macOS）；config 78；ssh-config 20；profile 14（含 macOS zsh）；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器、macOS）。双后端 / musl 容器（有 bash、无 bash）/ Termux / macOS 全绿。
+**最近一次回归**：typecheck ✓；smoke（POSIX + pwsh 包装 + PS 探针脚本）✓；file 64（localhost POSIX/pwsh）[注：musl 62 / Termux、macOS 54]；readonly 22（localhost / musl / Termux / macOS / laptop / redmi-debian / huawei-debian3）；config 78；ssh-config 20；profile 14（含 macOS zsh）；mcp 37；ext 105；e2e 47（localhost）/ 48（musl 容器、macOS）。双后端 / musl 容器（有 bash、无 bash）/ Termux / macOS / 多台真实目标全绿。
 
 ---
 

@@ -363,28 +363,53 @@ export function runPowerShell(
 	return runRemote(config, command, options);
 }
 
+/**
+ * PowerShell capability probe script (Windows targets): answers rg availability and the Git Bash
+ * path, plus the `PIREMOTE_PS_OK` marker. Exported so tests can run it through pwsh on any OS
+ * (syntax/regression check without a Windows machine).
+ */
+export function powershellProbeScript(): string {
+	return [
+		`[Console]::Out.Write('PIREMOTE_PS_OK')`,
+		// NOTE: PowerShell double-quoted "\n" is a literal backslash-n (PS escapes with backtick), so
+		// emit real newlines via [char]10 — the JS-side regexes below expect actual line breaks.
+		`if (Get-Command rg -ErrorAction SilentlyContinue) { [Console]::Out.Write([char]10 + 'rg=yes') } else { [Console]::Out.Write([char]10 + 'rg=no') }`,
+		// Git Bash auto-detection for the Windows command plane. Resolution order mirrors pi's own
+		// Windows resolver (utils/shell.js):
+		//  1) standard install locations (Git Bash is commonly installed but NOT on PATH);
+		//  2) `git var GIT_SHELL_PATH` → <root>\usr\bin\sh.exe → <root>\bin\bash.exe
+		//     (covers installs on non-standard drives);
+		//  3) `bash` on PATH, excluding the WSL launcher (System32\bash.exe shadows real Git Bash in
+		//     PATH and errors out without a distro).
+		`$gb = ''`,
+		`foreach ($p in @("$env:ProgramFiles\\Git\\bin\\bash.exe", "\${env:ProgramFiles(x86)}\\Git\\bin\\bash.exe", "$env:LOCALAPPDATA\\Programs\\Git\\bin\\bash.exe")) {`,
+		`  if (Test-Path -LiteralPath $p) { $gb = $p; break }`,
+		`}`,
+		`if (-not $gb) {`,
+		`  $git = Get-Command git.exe -ErrorAction SilentlyContinue`,
+		`  if ($git) {`,
+		`    try {`,
+		`      $gs = (& $git.Source var GIT_SHELL_PATH 2>$null | Out-String).Trim()`,
+		`      $suf = '\\usr\\bin\\sh.exe'`,
+		`      if ($gs -and $gs.ToLower().EndsWith($suf)) {`,
+		`        $cand = Join-Path ($gs.Substring(0, $gs.Length - $suf.Length)) 'bin\\bash.exe'`,
+		`        if (Test-Path -LiteralPath $cand) { $gb = $cand }`,
+		`      }`,
+		`    } catch {}`,
+		`  }`,
+		`}`,
+		`if (-not $gb) {`,
+		`  $gbc = Get-Command bash -ErrorAction SilentlyContinue`,
+		`  if ($gbc -and $gbc.Source -notlike '*System32\\bash.exe') { $gb = $gbc.Source }`,
+		`}`,
+		`[Console]::Out.Write([char]10 + 'gitbash=' + $gb)`,
+	].join("\n");
+}
+
 /** PowerShell marker probe: answers whether the remote runs PowerShell, has rg, and has Git Bash. */
 async function probePowerShell(config: RemoteExecConfig): Promise<{ hasRg: boolean; gitBashPath?: string } | null> {
 	try {
-		const script = [
-			`[Console]::Out.Write('PIREMOTE_PS_OK')`,
-			// NOTE: PowerShell double-quoted "\n" is a literal backslash-n (PS escapes with backtick), so
-			// emit real newlines via [char]10 — the JS-side regexes below expect actual line breaks.
-			`if (Get-Command rg -ErrorAction SilentlyContinue) { [Console]::Out.Write([char]10 + 'rg=yes') } else { [Console]::Out.Write([char]10 + 'rg=no') }`,
-			// Git Bash auto-detection for the Windows command plane (real Win11 acceptance finding:
-			// Git Bash is commonly installed but NOT on PATH). Check the standard install locations
-			// first — deterministic and unambiguous — then `bash` on PATH, excluding the WSL launcher
-			// (System32\bash.exe shadows real Git Bash in PATH and errors out without a distro).
-			`$gb = ''`,
-			`foreach ($p in @("$env:ProgramFiles\\Git\\bin\\bash.exe", "\${env:ProgramFiles(x86)}\\Git\\bin\\bash.exe", "$env:LOCALAPPDATA\\Programs\\Git\\bin\\bash.exe")) {`,
-			`  if (Test-Path -LiteralPath $p) { $gb = $p; break }`,
-			`}`,
-			`if (-not $gb) {`,
-			`  $gbc = Get-Command bash -ErrorAction SilentlyContinue`,
-			`  if ($gbc -and $gbc.Source -notlike '*System32\\bash.exe') { $gb = $gbc.Source }`,
-			`}`,
-			`[Console]::Out.Write([char]10 + 'gitbash=' + $gb)`,
-		].join("\n");
+		const script = powershellProbeScript();
 		const marker = await runPowerShell(config, script, { timeout: 15 });
 		const out = marker.stdout.toString("utf8");
 		if (!out.includes("PIREMOTE_PS_OK")) return null;
@@ -411,7 +436,10 @@ export function probeCapabilities(config: RemoteExecConfig): Promise<RemoteCapab
 				`r=$(command -v rg 2>/dev/null || true)`,
 				`printf 'rg=%s\\n' "$r"`,
 			].join("\n");
-			const result = await runRemote(config, script, { timeout: 15 });
+			// Bind the probe to `sh` (not the login shell): fish/csh cannot parse POSIX syntax like
+			// `${SHELL:-$0}` at all, and zsh differs (no word-splitting). sh -c makes detection work
+			// regardless of the account's login shell.
+			const result = await runPosixScript(config, script, { timeout: 15 });
 			const out = result.stdout.toString("utf8");
 			const field = (name: string) => new RegExp(`^${name}=(.*)$`, "m").exec(out)?.[1]?.trim() ?? "";
 			const os = field("os") || "unknown";
