@@ -14,6 +14,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 
+/**
+ * Normalize an optional timeout to seconds. pi-rust's extension host passes JSON `null` for an
+ * absent timeout, so anything that is not a finite positive number means "no timeout".
+ */
+function positiveTimeout(timeout: unknown): number | undefined {
+	return typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : undefined;
+}
+
 export interface RemoteExecConfig {
 	/** ssh destination, e.g. "user@host" or an ssh config alias. */
 	host: string;
@@ -235,12 +243,13 @@ export function runRemote(config: RemoteExecConfig, script: string, options: Rem
 		let timedOut = false;
 		let abortRequested = false;
 
+		const effectiveTimeout = positiveTimeout(options.timeout);
 		const timer =
-			options.timeout !== undefined
+			effectiveTimeout !== undefined
 				? setTimeout(() => {
 						timedOut = true;
 						child.kill("SIGKILL");
-					}, options.timeout * 1000)
+					}, effectiveTimeout * 1000)
 				: undefined;
 		const onAbort = () => {
 			abortRequested = true;
@@ -625,16 +634,17 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 					// outlive this call (Windows sshd otherwise accumulates orphaned process trees).
 					void closeControlMaster(config);
 					if (abortRequested) reject(new Error("aborted"));
-					else if (timedOut) reject(new Error(`timeout:${timeout}`));
+					else if (timedOut) reject(new Error(`timeout:${execTimeout}`));
 				};
 
+				const execTimeout = positiveTimeout(timeout);
 				const timer =
-					timeout !== undefined
+					execTimeout !== undefined
 						? setTimeout(() => {
 								timedOut = true;
 								child.kill("SIGKILL");
 								settleForced();
-							}, timeout * 1000)
+							}, execTimeout * 1000)
 						: undefined;
 
 				const onAbort = () => {

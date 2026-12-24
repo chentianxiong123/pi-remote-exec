@@ -282,7 +282,8 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 **已知边界**
 
 - **Windows 远端孤儿进程**（OpenSSH-for-Windows 限制，未修）：连接断开/中止后，win11 的 sshd 不回收进程树（实测 `cmd→powershell→bash→find` 链在连接死后存活 35+ 分钟）。本端已做到极限（杀 ssh + 拆 master），远程树只有 Windows 侧能杀。缓解：中止后 `tasklist` 检查；根治等持久 helper。POSIX 远端无此问题（sshd 断连即杀）。
-- **`find` 的差异**：走 `FindOperations.glob` seam，不依赖远端 fd。与本地 fd 不同：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore），结果顺序为远端遍历顺序。POSIX 下无读权限的子目录会被跳过（同 fd 行为）；目录本身不存在/无权限分别报 ENOENT/EACCES。
+- **`find` 的实现**：通过 `createRemoteFindOperations` 的 `glob`（远端遍历 + 本地 glob 匹配）实现，不依赖远端 fd；但工具定义不再把 operations 传给 pi 的工厂（原因见下条 pi-rust 兼容），而是克隆 pi 原定义只覆盖 `execute()`。与本地 fd 不同：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore），结果顺序为远端遍历顺序。POSIX 下无读权限的子目录会被跳过（同 fd 行为）；目录本身不存在/无权限分别报 ENOENT/EACCES。
+- **pi-rust 宿主兼容（实测 macOS A → Linux B）**：pi-rust 的扩展宿主 shim 对 `ls`/`find`/`grep` 拒绝自定义 operations（抛 `Custom operations are not supported for the X tool`），且把缺省 timeout 以 JSON `null` 传入。已适配：`ls`/`find`/`grep` 改为克隆 pi 原定义（schema/描述/renderers 不变）只覆盖 `execute()`；`timeout` 统一归一化（非有限正数视为无超时）。7 个工具（bash/read/write/edit/ls/find/grep）在 macOS pi-rust 0.13.9（QuickJS 运行时）→ Linux B 实测全通，`before_agent_start` 无痕提示词注入也生效。
 - **`grep` 需要 B 上有 `rg`**；缺失时报明确错误。
 - **`read` 未实现流式 `createReadStream`**（pi 自动退回 `readFile`，输出一致，仅少流式内存优化）；`detectImageMimeType` 仅对图片扩展名做远端嗅探。
 - **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）；`PI_SESSION_FILE` 在 pathMap 未覆盖时仍原样转发 A 路径；A 的 `mcp.json` 服务器默认留在 A（见[边界](#边界哪些在-b哪些在-a)）。
@@ -291,6 +292,7 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 **TODO（暂不做 / 小项）**
 
 - [x] **A 侧 Windows 代码适配（已做，单测覆盖）**：`controlMasterSocket(config, platform)` 在 `win32` 时默认返回 `null`（Win32 OpenSSH 不支持 mux）；用户 `sshArgs` 显式给了 `ControlMaster`/`ControlPath` 时尊重用户（不再叠加我们的选项）；`buildSshArgs` 同样接受 `platform` 参数；新增 `PI_REMOTE_EXEC_SSH_BIN` 覆盖 ssh 客户端（含 remote-grep / remote-mcp 的 ssh 调用）；`mapPath` 补单测 `C:\proj` → `/home/x/proj` 与 `C:\proj` → `D:\work`。smoke:config 新增 9 项。
+- [x] **A 侧 macOS / pi-rust 验收（已做）**：macOS 作为 A（大脑）用 pi-rust 0.13.9 加载本扩展，B = 本 Linux 机（`laptop`，192.168.31.204），7 个工具全部远端执行成功，无痕提示词也生效；顺带修了 pi-rust shim 的两处兼容坑（见上行）。
 - [ ] **A 侧 Windows 真机验收（待有 Windows 主机时做）**：多行/含引号/中文的远端脚本作为单个 argv 经 Node→CreateProcess→ssh.exe 是否原样直达 B（备选：base64 单行传 / stdin）；pi 在 Windows 上的 win32 路径解析 + 错误信息显示 B 侧路径；`remote-mcp` 的 ssh 包装与 `-L` 隧道在 Windows A；测试矩阵补 A×B（Windows A → Linux 容器 / Windows B）。验收：Windows A 上 `smoke:readonly` + write/read/bash 冒烟，无 ControlMaster 报错。
 - [ ] **远端 `powershell` 工具**（可选，暂不做）：若要让 Windows 目标也有原生 PowerShell 语义，需照 pi 源码单独出一层——`createPowerShellToolDefinition` + 远端 `PowerShellOperations`（`PS>` 提示符、snippet/guidelines、`getPowerShellConfig()` 的 pwsh 优先解析、UTF-8 输出前缀、PS 5.1 退出码后缀）。属于**新工具**（改工具表/提示词），非当前「无感=与 A 上 pi 内置一致」口径；当前 Windows 用嵌套 `powershell -Command` 即可。
 - [x] **Git Bash 探测补 `git var GIT_SHELL_PATH`**（覆盖非标准盘符安装）：Windows PowerShell 探针按 pi 同款顺序 ①标准安装路径 → ②`git.exe var GIT_SHELL_PATH` 推导 `<root>\bin\bash.exe` → ③PATH 上 bash（排除 System32 WSL 启动器）；探针脚本 `powershellProbeScript()` 已导出，可在任意 OS 的 pwsh 上单测（smoke 已断言 PIREMOTE_PS_OK / rg= / gitbash=）。能力探测（POSIX 探针）也改走 `runPosixScript`（fish/csh 登录 shell 下也能探测）。

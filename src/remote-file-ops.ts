@@ -14,7 +14,21 @@
  * Paths arriving here are absolute paths on machine A (pi resolves them against the session cwd).
  * They are translated to machine B paths through `config.pathMap` before touching the remote.
  */
-import type { EditOperations, FindOperations, LsOperations, ReadOperations, WriteOperations } from "@earendil-works/pi-coding-agent";
+import { homedir } from "node:os";
+import path from "node:path";
+import {
+	createFindToolDefinition,
+	createLsToolDefinition,
+	DEFAULT_MAX_BYTES,
+	formatSize,
+	truncateHead,
+	type EditOperations,
+	type ExtensionContext,
+	type FindOperations,
+	type LsOperations,
+	type ReadOperations,
+	type WriteOperations,
+} from "@earendil-works/pi-coding-agent";
 import { matchGlob, matchesAnyIgnore } from "./glob.ts";
 import {
 	mapPath,
@@ -553,6 +567,215 @@ export function createRemoteFindOperations(config: RemoteExecConfig): FindOperat
 				if (results.length >= options.limit) break;
 			}
 			return results;
+		},
+	};
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tool definitions for ls / find: clone pi's own definition (schema/description/renderers stay
+// byte-identical) and override ONLY execute(), mirroring pi's ls.ts / find.ts logic but calling
+// our remote operations. Why override instead of passing `operations` to pi's factory: some hosts
+// (pi-rust's extension shim) reject custom operations for ls/find/grep — the documented way to
+// customize those tools is overriding execute().
+// ---------------------------------------------------------------------------------------------
+
+const DEFAULT_LS_LIMIT = 500;
+const DEFAULT_FIND_LIMIT = 1000;
+
+function resolveToolPath(filePath: string, cwd: string): string {
+	let p = filePath;
+	if (p === "~") p = homedir();
+	else if (p.startsWith("~/")) p = path.join(homedir(), p.slice(2));
+	return path.resolve(cwd, p);
+}
+
+/** Relativize a find result against the search root and normalize it to posix separators. */
+function relativizeFindResultPath(resultPath: string, searchPath: string): string {
+	const hadTrailingSeparator = resultPath.endsWith(path.sep) || (path.sep === "\\" && resultPath.endsWith("/"));
+	const relativePath = path.isAbsolute(resultPath) ? path.relative(searchPath, resultPath) : resultPath;
+	const posixPath = relativePath.split(path.sep).join("/");
+	return hadTrailingSeparator && !posixPath.endsWith("/") ? `${posixPath}/` : posixPath;
+}
+
+export function createRemoteLsDefinition(config: RemoteExecConfig, cwd: string) {
+	const base = createLsToolDefinition(cwd);
+	const ops = createRemoteLsOperations(config);
+	return {
+		...base,
+		execute: (
+			_toolCallId: string,
+			{ path: targetPath, limit }: { path?: string; limit?: number },
+			signal?: AbortSignal,
+			_onUpdate?: unknown,
+			ctx?: ExtensionContext,
+		): Promise<any> => {
+			return new Promise((resolve, reject) => {
+				if (signal?.aborted) {
+					reject(new Error("Operation aborted"));
+					return;
+				}
+				const onAbort = () => reject(new Error("Operation aborted"));
+				signal?.addEventListener("abort", onAbort, { once: true });
+				(async () => {
+					try {
+						const dirPath = resolveToolPath(targetPath || ".", ctx?.cwd || cwd);
+						// A limit of 0 would list nothing and report "(empty directory)", so it means 1.
+						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LS_LIMIT));
+						if (!(await ops.exists(dirPath))) {
+							reject(new Error(`Path not found: ${dirPath}`));
+							return;
+						}
+						const stat = await ops.stat(dirPath);
+						if (!stat.isDirectory()) {
+							reject(new Error(`Not a directory: ${dirPath}`));
+							return;
+						}
+						let entries: string[];
+						try {
+							entries = await ops.readdir(dirPath);
+						} catch (e) {
+							reject(new Error(`Cannot read directory: ${e instanceof Error ? e.message : String(e)}`));
+							return;
+						}
+						entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+						const results: string[] = [];
+						let entryLimitReached = false;
+						for (const entry of entries) {
+							if (results.length >= effectiveLimit) {
+								entryLimitReached = true;
+								break;
+							}
+							const fullPath = path.join(dirPath, entry);
+							let suffix = "";
+							try {
+								const entryStat = await ops.stat(fullPath);
+								if (entryStat.isDirectory()) suffix = "/";
+							} catch {
+								continue; // skip entries we cannot stat
+							}
+							results.push(entry + suffix);
+						}
+						signal?.removeEventListener("abort", onAbort);
+						if (results.length === 0) {
+							resolve({ content: [{ type: "text", text: "(empty directory)" }], details: undefined });
+							return;
+						}
+						const rawOutput = results.join("\n");
+						const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
+						let output = truncation.content;
+						const details: Record<string, unknown> = {};
+						const notices: string[] = [];
+						if (entryLimitReached) {
+							notices.push(`${effectiveLimit} entries limit reached. Use limit=${effectiveLimit * 2} for more`);
+							details.entryLimitReached = effectiveLimit;
+						}
+						if (truncation.truncated) {
+							notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+							details.truncation = truncation;
+						}
+						if (notices.length > 0) output += `\n\n[${notices.join(". ")}]`;
+						resolve({
+							content: [{ type: "text", text: output }],
+							details: Object.keys(details).length > 0 ? details : undefined,
+						});
+					} catch (e) {
+						signal?.removeEventListener("abort", onAbort);
+						reject(e);
+					}
+				})();
+			});
+		},
+	};
+}
+
+export function createRemoteFindDefinition(config: RemoteExecConfig, cwd: string) {
+	const base = createFindToolDefinition(cwd);
+	const ops = createRemoteFindOperations(config) as Required<FindOperations>;
+	return {
+		...base,
+		execute: (
+			_toolCallId: string,
+			{ pattern, path: searchDir, limit }: { pattern: string; path?: string; limit?: number },
+			signal?: AbortSignal,
+			_onUpdate?: unknown,
+			ctx?: ExtensionContext,
+		): Promise<any> => {
+			return new Promise((resolve, reject) => {
+				if (signal?.aborted) {
+					reject(new Error("Operation aborted"));
+					return;
+				}
+				let settled = false;
+				const settle = (fn: () => void) => {
+					if (settled) return;
+					settled = true;
+					signal?.removeEventListener("abort", onAbort);
+					fn();
+				};
+				const onAbort = () => settle(() => reject(new Error("Operation aborted")));
+				signal?.addEventListener("abort", onAbort, { once: true });
+				(async () => {
+					try {
+						const searchPath = resolveToolPath(searchDir || ".", ctx?.cwd || cwd);
+						// fd treats --max-results 0 as unlimited, so a limit below 1 means 1.
+						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_FIND_LIMIT));
+						if (!(await ops.exists(searchPath))) {
+							settle(() => reject(new Error(`Path not found: ${searchPath}`)));
+							return;
+						}
+						if (signal?.aborted) {
+							settle(() => reject(new Error("Operation aborted")));
+							return;
+						}
+						// One result past the limit tells "exactly N matches" apart from "more than N".
+						const results = await ops.glob(pattern, searchPath, {
+							ignore: ["**/node_modules/**", "**/.git/**"],
+							limit: effectiveLimit + 1,
+						});
+						if (signal?.aborted) {
+							settle(() => reject(new Error("Operation aborted")));
+							return;
+						}
+						if (results.length === 0) {
+							settle(() =>
+								resolve({
+									content: [{ type: "text", text: "No files found matching pattern" }],
+									details: undefined,
+								}),
+							);
+							return;
+						}
+						const resultLimitReached = results.length > effectiveLimit;
+						const relativized = results.slice(0, effectiveLimit).map((p) => relativizeFindResultPath(p, searchPath));
+						const rawOutput = relativized.join("\n");
+						const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
+						let resultOutput = truncation.content;
+						const details: Record<string, unknown> = {};
+						const notices: string[] = [];
+						if (resultLimitReached) {
+							notices.push(`${effectiveLimit} results limit reached`);
+							details.resultLimitReached = effectiveLimit;
+						}
+						if (truncation.truncated) {
+							notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+							details.truncation = truncation;
+						}
+						if (notices.length > 0) resultOutput += `\n\n[${notices.join(". ")}]`;
+						settle(() =>
+							resolve({
+								content: [{ type: "text", text: resultOutput }],
+								details: Object.keys(details).length > 0 ? details : undefined,
+							}),
+						);
+					} catch (e) {
+						if (signal?.aborted) {
+							settle(() => reject(new Error("Operation aborted")));
+							return;
+						}
+						settle(() => reject(e instanceof Error ? e : new Error(String(e))));
+					}
+				})();
+			});
 		},
 	};
 }

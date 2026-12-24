@@ -52,8 +52,8 @@ import {
 import { defaultSshConfigPath, listSshAliases, parseSshConfig } from "./ssh-config.ts";
 import {
 	createRemoteEditOperations,
-	createRemoteFindOperations,
-	createRemoteLsOperations,
+	createRemoteFindDefinition,
+	createRemoteLsDefinition,
 	createRemoteReadOperations,
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
@@ -73,15 +73,17 @@ function registerRemoteTools(pi: ExtensionAPI, config: RemoteExecConfig, cwd: st
 	pi.registerTool(createReadToolDefinition(cwd, { operations: createRemoteReadOperations(config) }));
 	pi.registerTool(createWriteToolDefinition(cwd, { operations: createRemoteWriteOperations(config) }));
 	pi.registerTool(createEditToolDefinition(cwd, { operations: createRemoteEditOperations(config) }));
-	// ls/find/grep are not in pi's default active tool set (read/bash/edit/write). Registering them
+	// ls/find are not in pi's default active tool set (read/bash/edit/write). Registering them
 	// with defaultActive: false keeps the agent's visible toolset unchanged unless the user has
 	// already enabled them, in which case the remote definitions replace the built-ins.
+	// Their execute() is overridden (not custom operations) so hosts whose extension shim rejects
+	// custom operations for ls/find/grep still work.
 	pi.registerTool({
-		...createLsToolDefinition(cwd, { operations: createRemoteLsOperations(config) }),
+		...createRemoteLsDefinition(config, cwd),
 		defaultActive: false,
 	});
 	pi.registerTool({
-		...createFindToolDefinition(cwd, { operations: createRemoteFindOperations(config) }),
+		...createRemoteFindDefinition(config, cwd),
 		defaultActive: false,
 	});
 	pi.registerTool(createRemoteGrepDefinition(config, cwd));

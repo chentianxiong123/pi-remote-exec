@@ -145,9 +145,7 @@ function buildPowerShellRgScript(remoteCwd: string | undefined, rgArgs: string[]
 
 /** Override execute() of pi's grep definition, running ripgrep on the remote over SSH. */
 export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string) {
-	const base = createGrepToolDefinition(cwd, {
-		operations: { isDirectory: (p) => remoteIsDirectory(config, p) },
-	});
+	const base = createGrepToolDefinition(cwd);
 
 	const execute = (
 		_toolCallId: string,
