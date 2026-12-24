@@ -210,9 +210,28 @@ async function runPi(
 	};
 	// Transport override: the adb lane is exercised against a real device with
 	// PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>.
-	if (process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb") {
+	// PIREMOTE_TEST_PROFILE=1 activates through the per-host profile file instead
+	// of env (the documented user flow: /remote-exec setup <alias> transport=adb …).
+	if (process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb" && process.env.PIREMOTE_TEST_PROFILE?.trim() !== "1") {
 		env.PI_REMOTE_EXEC_TRANSPORT = "adb";
 		if (process.env.PIREMOTE_TEST_ADB_SERIAL?.trim()) env.PI_REMOTE_EXEC_ADB_SERIAL = process.env.PIREMOTE_TEST_ADB_SERIAL.trim();
+	}
+	if (process.env.PIREMOTE_TEST_PROFILE?.trim() === "1") {
+		writeFileSync(
+			join(agentDir, "config.json"),
+			JSON.stringify(
+				{
+					hosts: {
+						[host]: {
+							transport: "adb",
+							adbSerial: process.env.PIREMOTE_TEST_ADB_SERIAL?.trim() || host,
+						},
+					},
+				},
+				null,
+				2,
+			),
+		);
 	}
 	if (!noHostEnv) env.PI_REMOTE_EXEC_HOST = host;
 	else delete env.PI_REMOTE_EXEC_HOST;
