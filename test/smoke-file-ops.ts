@@ -42,7 +42,9 @@ const {
 	createRemoteBashOperations,
 	mapPath,
 	probeCapabilities,
+	psQuote,
 	quote,
+	runPowerShell,
 	runRemote,
 } = await import("../src/remote-ops.ts");
 type RemoteExecConfig = import("../src/remote-ops.ts").RemoteExecConfig;
@@ -129,7 +131,7 @@ async function main() {
 	console.log(`\n=== capability probe ===`);
 	const caps = await probeCapabilities(config);
 	console.log(JSON.stringify(caps));
-	expect(caps.os === "Linux" || caps.os === "Darwin", "probe identifies remote OS", JSON.stringify(caps));
+	expect(["Linux", "Darwin", "Windows"].includes(caps.os), "probe identifies remote OS", JSON.stringify(caps));
 	console.log(`backend in use: ${config.backend && config.backend !== "auto" ? config.backend : caps.backend}`);
 
 	console.log(`\n=== write ===`);
@@ -158,19 +160,21 @@ async function main() {
 	console.log(`\n=== byte-exact CRLF preservation ===`);
 	const crlf = "a\r\nbeta\r\nc\r\n";
 	await writeTool.execute("t5", { path: "crlf.txt", content: crlf }, undefined, undefined, ctx);
-	const rawBefore = await runRemote(config, `cat ${quote(remoteWork + "/crlf.txt")}`);
-	expect(rawBefore.stdout.toString("utf8") === crlf, "write stored CRLF bytes exactly", JSON.stringify(rawBefore.stdout.toString("utf8")));
+	const rawBefore = (await createRemoteReadOperations(config).readFile(`${remoteWork}/crlf.txt`)).toString("utf8");
+	expect(rawBefore === crlf, "write stored CRLF bytes exactly", JSON.stringify(rawBefore));
 	await editTool.execute("t6", { path: "crlf.txt", edits: [{ oldText: "beta", newText: "BETA" }] }, undefined, undefined, ctx);
-	const rawAfter = await runRemote(config, `cat ${quote(remoteWork + "/crlf.txt")}`);
-	expect(
-		rawAfter.stdout.toString("utf8") === "a\r\nBETA\r\nc\r\n",
-		"edit preserved CRLF on untouched lines",
-		JSON.stringify(rawAfter.stdout.toString("utf8")),
-	);
+	const rawAfter = (await createRemoteReadOperations(config).readFile(`${remoteWork}/crlf.txt`)).toString("utf8");
+	expect(rawAfter === "a\r\nBETA\r\nc\r\n", "edit preserved CRLF on untouched lines", JSON.stringify(rawAfter));
 
 	console.log(`\n=== path mapping (A /pi-work -> B ${remoteWork}) ===`);
-	const ls = await runRemote(config, `test -f ${quote(remoteWork + "/hello.txt")} && echo FOUND || echo MISSING`);
-	expect(ls.stdout.toString().trim() === "FOUND", "files materialized under mapped remote dir", ls.stdout.toString());
+	let mappedFound = false;
+	try {
+		await createRemoteReadOperations(config).access(`${remoteWork}/hello.txt`);
+		mappedFound = true;
+	} catch {
+		/* not found */
+	}
+	expect(mappedFound, "files materialized under mapped remote dir");
 
 	console.log(`\n=== bash sees the same mapped cwd/files ===`);
 	let bashOut = "";
@@ -398,13 +402,18 @@ async function main() {
 	}
 
 	console.log(`\n=== EACCES (permission denied) ===`);
-	// root bypasses chmod 000 — only meaningful on a non-root remote (e.g. the localhost run as a1).
-	let uidOut = "";
-	await bashOps.exec("id -u", "/pi-work", { onData: (d: string) => {
-		uidOut += d;
-	} });
-	const remoteUid = uidOut.trim();
-	if (remoteUid === "0") {
+	// root bypasses chmod 000 — only meaningful on a non-root POSIX remote (e.g. localhost as a1).
+	// Windows ACLs are not expressible through chmod in Git Bash, so skip there too.
+	let remoteUid = "";
+	if (caps.os !== "Windows") {
+		await bashOps.exec("id -u", "/pi-work", { onData: (d: string) => {
+			remoteUid += d;
+		} });
+		remoteUid = remoteUid.trim();
+	}
+	if (caps.os === "Windows") {
+		console.log("  SKIP  EACCES checks (Windows target — chmod 000 does not model ACLs)");
+	} else if (remoteUid === "0") {
 		console.log("  SKIP  EACCES checks (remote runs as root — chmod 000 does not deny root)");
 	} else {
 		await writeTool.execute("t17", { path: "locked.txt", content: "secret\n" }, undefined, undefined, ctx);
@@ -475,7 +484,10 @@ async function main() {
 	expect(readdirMissingCode === "ENOENT", "readdir missing dir reports ENOENT code", String(readdirMissingCode));
 
 	// Leave the remote scratch dir as we found it (no leftover files on a real machine/phone).
-	const cleanup = await runRemote(config, `rm -rf ${quote(remoteWork)}`, { timeout: 30 });
+	const cleanup =
+		caps.hasPowerShell
+			? await runPowerShell(config, `Remove-Item -LiteralPath ${psQuote(remoteWork)} -Recurse -Force -ErrorAction SilentlyContinue; exit 0`, { timeout: 30 })
+			: await runRemote(config, `rm -rf ${quote(remoteWork)}`, { timeout: 30 });
 	expect(cleanup.exitCode === 0, "cleanup: remote scratch dir removed", `${cleanup.exitCode} ${cleanup.stderr.toString()}`);
 
 	console.log(`\nALL FILE-OP SMOKE TESTS PASSED (${passed} checks)`);
