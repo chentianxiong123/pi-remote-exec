@@ -394,11 +394,46 @@ export default function (pi: ExtensionAPI) {
 			if (!contextFilesDisabled()) opts.contextFiles = remoteProfile.profile.contextFiles;
 			if (!skillsDisabled()) opts.skills = remoteProfile.profile.skills;
 		}
+		const forced = dropDocsSection(event, opts, ctx);
+		if (forced !== undefined) return { systemPrompt: forced };
 	});
 
 	pi.on("session_shutdown", async () => {
 		if (activeConfig) await closeControlMaster(activeConfig);
 	});
+}
+
+/**
+ * Remove pi's built-in <docs> section from the prompt while remote execution
+ * is active.
+ *
+ * The <docs> section is pi's self-description: it lists absolute paths of the
+ * pi install on machine A (README / docs / examples). On a remote target B —
+ * a different machine with a different filesystem, usually without pi — those
+ * paths are untrue and leak A's layout. pi offers no clean way to drop a
+ * built-in section (an empty custom section is ignored), so the only working
+ * seam is a forced prompt: render the current prompt, strip the <docs> block,
+ * and force that text. Everything else stays byte-identical to pi's own
+ * rendering; only the <docs> block is gone.
+ *
+ * <codemode> is intentionally KEPT: it lists tool namespaces only, runs fine
+ * (verified on JS pi and pi-rust), and the codemode sandbox can only call
+ * tools — no fs/net — so it is harmless.
+ */
+function dropDocsSection(event: any, opts: any, ctx: any): string | undefined {
+	try {
+		const getSystemPrompt = ctx?.getSystemPrompt;
+		if (typeof getSystemPrompt !== "function") return undefined;
+		const rendered: string = getSystemPrompt.call(ctx);
+		const stripped = rendered.replace(/<docs>\n[\s\S]*?\n<\/docs>\n?/, "");
+		if (stripped === rendered) return undefined;
+		// Both JS pi and pi-rust honor a forced prompt only through the
+		// handler's return value (systemPrompt), not by mutating options.
+		opts.forceSystemPrompt = stripped;
+		return stripped;
+	} catch {
+		return undefined; /* best-effort: keep pi's own prompt */
+	}
 }
 
 
