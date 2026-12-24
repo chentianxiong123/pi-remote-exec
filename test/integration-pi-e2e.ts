@@ -148,7 +148,11 @@ function startMockLlm(scenario: Scenario, marker: string) {
 					`const rd = await tools.read({ path: "codemode-written.txt" });`,
 					`const sh = await tools.bash({ command: "echo ${marker} && hostname" });`,
 					`text("CODE_READ=" + String(rd));`,
-					`text("CODE_BASH=" + String(sh.output) + " exit=" + String(sh.exit_code));`,
+					// JS pi's codemode resolves tools.bash() to { output, exit_code }; pi-rust's
+					// QuickJS host resolves tool calls to their text when the declaration has no
+					// output schema. Accept both so the assertion checks REMOTE EXECUTION.
+					`const shOut = typeof sh === "string" ? sh : String(sh.output ?? sh.stdout ?? "");`,
+					`text("CODE_BASH=" + shOut);`,
 				].join("\n");
 				return toolCall("codemode", { code }, "call_code_1");
 			}
@@ -479,7 +483,7 @@ async function main() {
 		const toolText = extractToolResults(disc.result.stdout).join("\n");
 		expect(disc.result.code === 0, "pi --print (discovered extension) exited 0", `code=${disc.result.code} stderr=${disc.result.stderr.slice(-1200)}`);
 		expect(toolText.includes(discMarker), "discovered extension executed bash remotely", toolText);
-		expect(toolText.includes("Successfully wrote to e2e-written.txt"), "discovered extension executed write remotely", toolText);
+		expect(/Successfully wrote(?: \d+ bytes)? to e2e-written\.txt/.test(toolText), "discovered extension executed write remotely", toolText);
 		expect(Boolean(remoteHostname) && toolText.includes(remoteHostname), "discovered extension output has machine B hostname", `hn=${remoteHostname} toolText=${toolText}`);
 		expect(all.includes("E2E_DONE"), "final answer rendered for discovered extension", all.slice(-400));
 	} finally {
@@ -559,9 +563,13 @@ async function main() {
 		);
 		// Only meaningful when A and B are different machines: on a localhost B, B's own
 		// $HOME/.agents/skills IS A's skill library, and pi's rules say it must be included.
+		// On a shared-filesystem pair (A and B are different OSes on one box) the skill
+		// NAMES may legitimately match, so the leak signal is A's HOME prefix appearing
+		// in a skill <location>, not the name.
 		const bHome = sshRun("echo $HOME");
-		if (bHome && bHome !== process.env.HOME) {
-			expect(!sysText.includes("pi-goal-writer"), "A's skills are not leaked into the prompt", sysText.slice(-1200));
+		const aHome = process.env.HOME ?? "";
+		if (bHome && bHome !== aHome) {
+			expect(!sysText.includes(`${aHome}/.agents/skills`), "A's skills are not leaked into the prompt", sysText.slice(-1200));
 		} else {
 			console.log("  SKIP  A-skills-leak check (B home == A home — same machine)");
 		}
