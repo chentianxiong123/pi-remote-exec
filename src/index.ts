@@ -36,13 +36,8 @@ import {
 	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
-	getAgentDir,
-	getDocsPath,
-	getExamplesPath,
-	getReadmePath,
 	type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { join } from "node:path";
 import {
 	applyHostConfig,
 	hostConfigPath,
@@ -63,11 +58,10 @@ import {
 	createRemoteWriteOperations,
 } from "./remote-file-ops.ts";
 import { createRemoteGrepDefinition } from "./remote-grep.ts";
-import { fetchRemoteProfile, mapSessionCwd, rewriteDocPaths, stripDocPathLines, type RemoteProfile } from "./remote-profile.ts";
+import { fetchRemoteProfile, mapSessionCwd, type RemoteProfile } from "./remote-profile.ts";
 import {
 	closeControlMaster,
 	createRemoteBashOperations,
-	mapPath,
 	probeCapabilities,
 	type RemoteExecConfig,
 } from "./remote-ops.ts";
@@ -400,7 +394,6 @@ export default function (pi: ExtensionAPI) {
 			if (!contextFilesDisabled()) opts.contextFiles = remoteProfile.profile.contextFiles;
 			if (!skillsDisabled()) opts.skills = remoteProfile.profile.skills;
 		}
-		await neutralizeDocPaths(activeConfig, opts);
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -408,45 +401,4 @@ export default function (pi: ExtensionAPI) {
 	});
 }
 
-/**
- * Keep the prompt's pi-docs paths consistent with machine B (same class of
- * machine-derived input as cwd). When B has pi installed at the mapped path,
- * rewrite A's paths to B's; otherwise drop the absolute-path lines. Never
- * ships docs to B — the extension stays non-invasive on the target.
- */
-async function neutralizeDocPaths(config: RemoteExecConfig, opts: any): Promise<void> {
-	const sections = opts?.sections;
-	if (!sections || typeof sections !== "object") return;
-	const aReadme = getReadmePath();
-	const aDocs = getDocsPath();
-	const aExamples = getExamplesPath();
-	const aPaths = [aReadme, aDocs, aExamples];
-	const bPaths = aPaths.map((p) => mapPath(p, config.pathMap));
-	const readOps = createRemoteReadOperations(config);
-	let allExist = true;
-	for (const p of bPaths) {
-		try {
-			await readOps.access(p);
-		} catch {
-			allExist = false;
-			break;
-		}
-	}
-	const codemodeDoc = join(getAgentDir(), "docs", "codemode.md");
-	const mappedCodemodeDoc = mapPath(codemodeDoc, config.pathMap);
-	let codemodeOk = false;
-	try {
-		await readOps.access(mappedCodemodeDoc);
-		codemodeOk = true;
-	} catch {
-		/* B has no pi docs at the mapped location */
-	}
-	if (typeof sections.docs === "string") {
-		sections.docs = allExist ? rewriteDocPaths(sections.docs, aPaths, bPaths) : stripDocPathLines(sections.docs, aPaths);
-	}
-	if (typeof sections.codemode === "string") {
-		sections.codemode = codemodeOk
-			? sections.codemode.split(codemodeDoc).join(mappedCodemodeDoc)
-			: stripDocPathLines(sections.codemode, [codemodeDoc]);
-	}
-}
+

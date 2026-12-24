@@ -239,7 +239,6 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 | 原版字段 / section | 来源（改为 B） | 实现 |
 |---|---|---|
 | `cwd` → `<cwd>` | pathMap 后的远端会话 cwd | `opts.cwd = mapPath(...)` |
-| `docs` / `codemode` 段里的 pi 安装路径 | pathMap 后的 B 路径（B 装了 pi 时）；否则删掉绝对路径行，保留相对指引 | `neutralizeDocPaths()`（`remote-profile.ts` 的 `rewriteDocPaths` / `stripDocPathLines`） |
 | `contextFiles` → `<project_context>` | 按 pi 原版规则在 B 上找 AGENTS.override.md / AGENTS.md / AGENTS.MD / CLAUDE.md / CLAUDE.MD（B 的 agent dir 全局 + 从 cwd 向上，外层→内层），内容与 B 路径原样带回 | `src/remote-profile.ts` |
 | `skills` → `<skills>` | 按 pi 原版 skills 发现规则在 B 上找（`$AGENT_DIR/skills`、`~/.agents/skills`、`<cwd>/.pi/skills`、`<cwd>/.agents/skills`；含 SKILL.md 即视为 skill root 不再递归；frontmatter 解析复用 pi 的 `parseFrontmatter`），`<location>` 是 B 路径 | 同上 |
 | `docs` / `rules` / `tools` / `model` | 原样不动 | 工具工厂保证逐字节一致；`PI_*` 已转发 |
@@ -318,6 +317,7 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - **pi-rust 宿主兼容（实测 macOS A → Linux B）**：pi-rust 的扩展宿主 shim 对 `ls`/`find`/`grep` 拒绝自定义 operations（抛 `Custom operations are not supported for the X tool`），且把缺省 timeout 以 JSON `null` 传入。已适配：`ls`/`find`/`grep` 改为克隆 pi 原定义（schema/描述/renderers 不变）只覆盖 `execute()`；`timeout` 统一归一化（非有限正数视为无超时）。7 个工具（bash/read/write/edit/ls/find/grep）在 macOS pi-rust 0.13.9（QuickJS 运行时）→ Linux B 实测全通，`before_agent_start` 无痕提示词注入也生效。
 - **`grep` 需要 B 上有 `rg`**；缺失时报明确错误。
 - **`read` 未实现流式 `createReadStream`**（pi 自动退回 `readFile`，输出一致，仅少流式内存优化）；`detectImageMimeType` 仅对图片扩展名做远端嗅探。
+- **`<docs>` / `<codemode>` 段仍指向 A 的 pi 安装路径（不可修）**：pi 的 `<docs>` 段是 harness 的自我描述，里面是 A 上 pi 的 README/docs/examples 绝对路径。想删掉它只能整体改写 pi 的 prompt（`customPrompt`/`forceSystemPrompt`），那会破坏「与 pi 内置字节一致」的零感知要求；pi 也不接受用空的自定义段覆盖内置段（实测 `sections.docs = ""` 无效）。所以保留原版。`<codemode>` 段同理保留（实测稳定运行，且只列工具 namespace）。**当用户问「pi 本身」或要写/改 pi 插件时，用本地 pi 模式**（目标是 A 的 `~/.pi/agent/extensions/` 和 pi 的 docs），不要在远程执行模式下做。
 - **系统探测类命令必然穿帮（设计使然，无法根除）**：这是「真执行」的代价——`hostname` / `uname` / `ss` / `ip addr` / `ps` / `/proc` 读到的都是 **B** 的真实状态。我们只替换 prompt 里的机器派生输入（`cwd` / `contextFiles` / `skills`），替换不了命令的真实输出。凡是需要真实探测系统/网络/文件层的命令都会暴露执行机在别处。接受这个前提才用本方案。
 - **已尽力堵住的泄露通道**：
   - sshd 会为**我们的**连接注入 `SSH_CONNECTION` / `SSH_CLIENT` / `SSH_TTY`（指向 A 的 IP/端口）——它们不是 B 自身的环境。所有远端执行入口（POSIX 数据面脚本、bash 命令面、Windows PowerShell 命令面、grep 流式脚本、PowerShell 数据面）都先剥离这三个变量，B 上的 shell 不再报告"谁在叫我"。
