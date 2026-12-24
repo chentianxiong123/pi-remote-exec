@@ -26,6 +26,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	buildSshArgs,
+	sshProgram,
 	mapPath,
 	psQuote,
 	quote,
@@ -341,7 +342,7 @@ export function createRemoteGrepDefinition(config: RemoteExecConfig, cwd: string
 						].join("\n");
 					}
 
-					const child = spawn("ssh", [...buildSshArgs(config), config.host, remoteScript], {
+					const child = spawn(sshProgram(), [...buildSshArgs(config), config.host, remoteScript], {
 						stdio: ["ignore", "pipe", "pipe"],
 					});
 					const rl = createInterface({ input: child.stdout });

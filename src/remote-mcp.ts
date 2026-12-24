@@ -30,7 +30,7 @@ import { readFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { psQuote, quote, resolveBackend, runPosixScript, runPowerShell, type RemoteExecConfig } from "./remote-ops.ts";
+import { psQuote, quote, resolveBackend, runPosixScript, runPowerShell, sshProgram, type RemoteExecConfig } from "./remote-ops.ts";
 
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
@@ -243,7 +243,7 @@ export function planMcpServers(
 			delete wrapped.cwd;
 			delete wrapped.env;
 			wrapped.type = "stdio";
-			wrapped.command = "ssh";
+			wrapped.command = sshProgram();
 			wrapped.args = [...sshArgs, config.host, remoteCmd];
 			entries.push({ name, config: wrapped });
 			continue;
@@ -375,7 +375,7 @@ export async function enableRemoteMcp(
 			try {
 				const lport = await freeLocalPort();
 				const child = spawn(
-					"ssh",
+					sshProgram(),
 					[
 						...(config.sshArgs ?? []),
 						"-o",
@@ -419,7 +419,9 @@ export async function enableRemoteMcp(
 		}
 	}
 	if (state.registered.length > 0) {
-		const stdioCount = plan.entries.filter((e) => state.registered.includes(e.name) && e.config.command === "ssh").length;
+		const stdioCount = plan.entries.filter(
+			(e) => state.registered.includes(e.name) && e.config.command === sshProgram(),
+		).length;
 		notify(
 			`pi-remote-exec: ${state.registered.length} MCP server(s) from B registered (${stdioCount} stdio wrapped over ssh): ${state.registered.join(", ")}.`,
 			"info",

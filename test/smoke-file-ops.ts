@@ -113,6 +113,18 @@ async function main() {
 		"mangled absolute Windows path is unwrapped (not doubled)",
 		mapPath("/pi-work/C:/Users/a1/pire-work/x.txt", [["/pi-work", "C:/Users/a1/pire-work"]]),
 	);
+	// A=Windows (pi resolves paths with win32 rules: `C:\proj\...`) → B POSIX or Windows.
+	expect(
+		mapPath("C:\\proj\\src\\a.ts", [["C:\\proj", "/home/x/proj"]]) === "/home/x/proj/src/a.ts",
+		"windows A prefix → posix B",
+		mapPath("C:\\proj\\src\\a.ts", [["C:\\proj", "/home/x/proj"]]),
+	);
+	expect(mapPath("C:\\proj", [["C:\\proj", "/home/x/proj"]]) === "/home/x/proj", "windows A prefix exact");
+	expect(
+		mapPath("C:\\proj\\x", [["C:\\proj", "D:\\work"]]) === "D:\\work\\x",
+		"windows A → windows B",
+		mapPath("C:\\proj\\x", [["C:\\proj", "D:\\work"]]),
+	);
 
 	console.log(`\n=== capability probe ===`);
 	const caps = await probeCapabilities(config);

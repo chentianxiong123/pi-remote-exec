@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, saveHostConfigEntry, shellSplit } from "../src/config.ts";
-import { buildRemoteBashScript, missingCwdMessage } from "../src/remote-ops.ts";
+import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, missingCwdMessage, sshProgram } from "../src/remote-ops.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -258,6 +258,34 @@ console.log("\n=== command-plane script builders (pure) ===");
 	expect(script.includes("& 'C:\\Program Files\\Git\\bin\\bash.exe' $__pireScript"), "windows: shell invoked with forward-slash temp script", script);
 	expect(script.includes("exit $__pireEc"), "windows: exit code propagated explicitly", script);
 	expect(missingCwdMessage("/x").includes("remote cwd not found: /x") && missingCwdMessage("/x").includes("setup"), "cwd missing hint shared by both backends");
+}
+
+console.log("\n=== A-side portability: ControlMaster off on win32 + sshProgram override ===");
+{
+	const base = { host: "h" };
+	// Windows A: Win32 OpenSSH has no mux -> no ControlPath flags at all.
+	expect(controlMasterSocket(base, "win32") === null, "win32 disables ControlMaster", String(controlMasterSocket(base, "win32")));
+	expect(controlMasterSocket(base, "linux")?.endsWith(".sock") === true, "linux keeps ControlMaster", String(controlMasterSocket(base, "linux")));
+	expect(controlMasterSocket({ host: "h", controlMaster: false }, "linux") === null, "controlMaster:false disables mux");
+	expect(
+		controlMasterSocket({ host: "h", sshArgs: ["-o", "ControlMaster=yes"] }, "linux") === null,
+		"user-supplied ControlMaster in sshArgs is respected (we add nothing)",
+	);
+	expect(
+		controlMasterSocket({ host: "h", sshArgs: ["-o", "ControlPath=/tmp/custom.sock"] }, "linux") === null,
+		"user-supplied ControlPath in sshArgs is respected",
+	);
+	const linuxArgs = buildSshArgs(base, "linux");
+	const winArgs = buildSshArgs(base, "win32");
+	expect(linuxArgs.some((a) => a.startsWith("ControlPath=")), "linux ssh args carry ControlPath", linuxArgs.join(" "));
+	expect(!winArgs.some((a) => /Control(Master|Path|Persist)/.test(a)), "win32 ssh args carry no mux options", winArgs.join(" "));
+	const savedSshBin = process.env.PI_REMOTE_EXEC_SSH_BIN;
+	delete process.env.PI_REMOTE_EXEC_SSH_BIN;
+	expect(sshProgram() === "ssh", "sshProgram defaults to ssh on PATH", sshProgram());
+	process.env.PI_REMOTE_EXEC_SSH_BIN = "/custom/ssh.exe";
+	expect(sshProgram() === "/custom/ssh.exe", "PI_REMOTE_EXEC_SSH_BIN overrides the client", sshProgram());
+	if (savedSshBin === undefined) delete process.env.PI_REMOTE_EXEC_SSH_BIN;
+	else process.env.PI_REMOTE_EXEC_SSH_BIN = savedSshBin;
 }
 
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);

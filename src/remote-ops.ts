@@ -143,19 +143,41 @@ function signalToNumber(sig: NodeJS.Signals | string | null): number | undefined
 	return table[sig];
 }
 
-/** SSH connection-multiplexing socket path for this config, or null when multiplexing is off. */
-export function controlMasterSocket(config: RemoteExecConfig): string | null {
+/**
+ * The ssh client to spawn on A. Defaults to "ssh" on PATH (Windows 10+ ships OpenSSH's ssh.exe
+ * there); `PI_REMOTE_EXEC_SSH_BIN` overrides it when the client lives somewhere else.
+ */
+export function sshProgram(): string {
+	return process.env.PI_REMOTE_EXEC_SSH_BIN?.trim() || "ssh";
+}
+
+/** True when the user's ssh args already configure connection multiplexing themselves. */
+function userConfiguredControlMaster(sshArgs: string[] | undefined): boolean {
+	return (sshArgs ?? []).some((arg) => /^(ControlMaster|ControlPath)(=|$)/i.test(arg));
+}
+
+/**
+ * SSH connection-multiplexing socket path for this config, or null when multiplexing is off.
+ *
+ * Off by default on Windows (A side): the Win32 OpenSSH client does not implement mux
+ * (ControlMaster/ControlPersist) — passing it there would break every call. Users who route
+ * through a mux-capable ssh (e.g. WSL's) can set it themselves via sshArgs, which we respect.
+ * `platform` is injectable so the rule is unit-testable without a Windows machine.
+ */
+export function controlMasterSocket(config: RemoteExecConfig, platform: NodeJS.Platform = process.platform): string | null {
 	if (config.controlMaster === false) return null;
+	if (platform === "win32") return null;
+	if (userConfiguredControlMaster(config.sshArgs)) return null;
 	const key = `${config.host}\u0000${(config.sshArgs ?? []).join("\u0000")}`;
 	const hash = createHash("sha1").update(key).digest("hex").slice(0, 12);
 	return join(tmpdir(), `pire-${hash}.sock`);
 }
 
 /** Assemble the ssh argument list (user args first, so explicit user options win). */
-export function buildSshArgs(config: RemoteExecConfig): string[] {
+export function buildSshArgs(config: RemoteExecConfig, platform: NodeJS.Platform = process.platform): string[] {
 	const args = [...(config.sshArgs ?? [])];
 	args.push("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new");
-	const sock = controlMasterSocket(config);
+	const sock = controlMasterSocket(config, platform);
 	if (sock) {
 		args.push("-o", "ControlMaster=auto", "-o", `ControlPath=${sock}`, "-o", "ControlPersist=60");
 	}
@@ -171,7 +193,7 @@ export function closeControlMaster(config: RemoteExecConfig): Promise<void> {
 	if (!sock) return Promise.resolve();
 	return new Promise<void>((resolve) => {
 		const child = spawn(
-			"ssh",
+			sshProgram(),
 			["-O", "exit", ...(config.sshArgs ?? []), "-o", `ControlPath=${sock}`, config.host],
 			{ stdio: "ignore" },
 		);
@@ -201,7 +223,7 @@ export interface RemoteRunOptions {
  */
 export function runRemote(config: RemoteExecConfig, script: string, options: RemoteRunOptions = {}): Promise<RemoteRunResult> {
 	return new Promise<RemoteRunResult>((resolve, reject) => {
-		const child = spawn("ssh", [...buildSshArgs(config), config.host, script], {
+		const child = spawn(sshProgram(), [...buildSshArgs(config), config.host, script], {
 			stdio: [options.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
 		});
 
@@ -553,7 +575,7 @@ export function createRemoteBashOperations(config: RemoteExecConfig): BashOperat
 			const args = [...buildSshArgs(config), config.host, remoteScript];
 
 			return new Promise<{ exitCode: number | null }>((resolve, reject) => {
-				const child = spawn("ssh", args, { stdio: ["ignore", "pipe", "pipe"] });
+				const child = spawn(sshProgram(), args, { stdio: ["ignore", "pipe", "pipe"] });
 
 				let settled = false;
 				let timedOut = false;
