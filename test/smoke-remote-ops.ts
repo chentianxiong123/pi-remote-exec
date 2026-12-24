@@ -24,7 +24,15 @@ const sshArgs = [
 	...(port ? ["-p", port] : []),
 ];
 
-const config = { host, sshArgs };
+// Transport override: the adb lane is exercised against a real device with
+// PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>.
+const adbTransport = process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb";
+const config = adbTransport
+	? { host, transport: "adb" as const, adbSerial: process.env.PIREMOTE_TEST_ADB_SERIAL?.trim() || undefined }
+	: { host, sshArgs };
+// Target-agnostic remote cwd: /tmp on POSIX remotes, overridable for read-only-root
+// targets (adb/Termux devices).
+const remoteCwd = process.env.PIREMOTE_TEST_REMOTE_DIR?.trim() || "/tmp";
 const ops = createRemoteBashOperations(config);
 
 function expect(cond: boolean, label: string, detail = "") {
@@ -57,7 +65,7 @@ async function main() {
 	if (r1.exitCode !== 0) throw new Error(`expected exit 0, got ${r1.exitCode}`);
 
 	// 2. cwd is honored
-	const r2 = await run("cwd", "pwd", "/tmp");
+	const r2 = await run("cwd", "pwd", remoteCwd);
 	if (!r2 || r2.exitCode !== 0) throw new Error("cwd test failed");
 
 	// 3. non-zero exit propagates
@@ -115,7 +123,13 @@ async function main() {
 		if (res.exitCode !== 0) throw new Error(`env test exit ${res.exitCode}: ${out}`);
 		return out.trim();
 	};
-	const envCfgA = { host, sshArgs, pathMap: [["/local/sess", "/remote/sess"]] as [string, string][] };
+	const envCfgA: any = { host, pathMap: [["/local/sess", "/remote/sess"]] as [string, string][] };
+	if (adbTransport) {
+		envCfgA.transport = "adb";
+		if (process.env.PIREMOTE_TEST_ADB_SERIAL?.trim()) envCfgA.adbSerial = process.env.PIREMOTE_TEST_ADB_SERIAL.trim();
+	} else {
+		envCfgA.sshArgs = sshArgs;
+	}
 	const outA = await capture(envCfgA, spawnEnv);
 	expect(
 		outA === "M=test-model|P=prov|ID=sess-123|F=/remote/sess/s1.jsonl|FWD=|SET=|SEC=|SOCK=",
