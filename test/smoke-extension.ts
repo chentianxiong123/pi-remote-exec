@@ -356,6 +356,20 @@ console.log("\n=== target manager: ls / setup / bare alias ===");
 		expect(lsOut3.includes("backend=powershell(explicit)"), "ls shows explicit backend", lsOut3);
 		expect(lsOut3.includes("cwd=C:/pire-work"), "ls keeps remoteCwd after backend merge", lsOut3);
 
+		// setup transport=adb: profile records the transport lane + serial.
+		notifications.length = 0;
+		await runCommand("setup pilotest transport=adb adbSerial=192.168.31.124:5555");
+		expect(lastMsg().includes("transport=adb"), "setup transport=adb reports save", lastMsg());
+		notifications.length = 0;
+		await runCommand("ls");
+		const lsOutAdb = lastMsg();
+		expect(lsOutAdb.includes("transport=adb"), "ls shows adb transport", lsOutAdb);
+		expect(lsOutAdb.includes("serial=192.168.31.124:5555"), "ls shows adb serial", lsOutAdb);
+		// setup rejects a bad transport value.
+		notifications.length = 0;
+		await runCommand("setup pilotest transport=carrier-pigeon");
+		expect(lastMsg().includes("transport must be"), "setup rejects bad transport", lastMsg());
+
 		// setup rejects unknown keys / bad values.
 		notifications.length = 0;
 		await runCommand("setup pilotest bogus=1");
