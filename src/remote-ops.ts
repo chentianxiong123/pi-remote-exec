@@ -507,7 +507,7 @@ export function runPowerShell(
 	// use" progress record is serialized as CLIXML onto stderr when stderr is a
 	// pipe (real-machine finding: "#< CLIXML ... <Objs>..." leaked into output).
 	const command = `${launcher} -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(
-		`$ProgressPreference = 'SilentlyContinue'; Remove-Item Env:SSH_CONNECTION, Env:SSH_CLIENT, Env:SSH_TTY -ErrorAction SilentlyContinue; ${script}`,
+		`$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); Remove-Item Env:SSH_CONNECTION, Env:SSH_CLIENT, Env:SSH_TTY -ErrorAction SilentlyContinue; ${script}`,
 		"utf16le",
 	).toString("base64")}`;
 	return runRemote(config, command, options);
@@ -669,6 +669,9 @@ export function buildWindowsBashScript(input: RemoteBashScriptInput): string {
 		// stderr when stderr is a pipe, and the module-autoload progress ("Preparing
 		// modules for first use") fires on the very first cmdlet invocation.
 		`$ProgressPreference = 'SilentlyContinue'`,
+		// Windows PowerShell defaults to the console code page (GBK on Chinese Windows),
+		// which mangles our UTF-8 messages (em dash etc.) when stdout/stderr are pipes.
+		`[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)`,
 		`$ErrorActionPreference = 'Stop'`,
 		// sshd-injected SSH_* vars are artifacts of our channel, not B's environment — strip them.
 		`Remove-Item Env:SSH_CONNECTION, Env:SSH_CLIENT, Env:SSH_TTY -ErrorAction SilentlyContinue`,

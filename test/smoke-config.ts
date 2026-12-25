@@ -257,9 +257,9 @@ console.log("\n=== command-plane script builders (pure) ===");
 	// CLIXML onto stderr when it is a pipe, and the module-autoload progress fires on
 	// the very first cmdlet (Remove-Item) — setting it later lets the garbage leak.
 	expect(
-		script.startsWith("$ProgressPreference = 'SilentlyContinue'\n$ErrorActionPreference = 'Stop'"),
-		"windows: ProgressPreference silenced before any cmdlet (no CLIXML leak)",
-		script.slice(0, 80),
+		script.startsWith("$ProgressPreference = 'SilentlyContinue'\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)\n$ErrorActionPreference = 'Stop'"),
+		"windows: ProgressPreference silenced before any cmdlet (no CLIXML leak) + UTF-8 console output",
+		script.slice(0, 140),
 	);
 	expect(script.includes("$env:PI_MODEL = 'm1'"), "windows: env set via psQuote", script);
 	expect(script.includes("Test-Path -LiteralPath 'C:/Users/a1/pire-work'"), "windows: cwd guard", script);

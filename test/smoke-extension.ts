@@ -9,6 +9,7 @@
  * Usage: node test/smoke-extension.ts [ssh-target] [port]
  */
 import { spawnSync } from "node:child_process";
+import { resolveSshProgram } from "../src/remote-ops.ts";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -38,7 +39,8 @@ const sshArgs = [
 process.env.PI_REMOTE_EXEC_HOST = host;
 // Transport override: the adb lane is exercised against a real device with
 // PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>.
-if (process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb") {
+const adbTransport = process.env.PIREMOTE_TEST_TRANSPORT?.trim() === "adb";
+if (adbTransport) {
 	process.env.PI_REMOTE_EXEC_TRANSPORT = "adb";
 	delete process.env.PI_REMOTE_EXEC_SSH_ARGS;
 	if (process.env.PIREMOTE_TEST_ADB_SERIAL?.trim())
@@ -166,10 +168,11 @@ for (const name of ["ls", "find", "grep"]) {
 
 console.log("=== session_start capability report ===");
 const infoMsg = notifications.find((n) => n.msg.includes("bash/read/write/edit/ls/find/grep →"))?.msg ?? "";
+const expectedBackend = process.env.PI_REMOTE_EXEC_BACKEND ?? null;
 expect(
 	infoMsg.includes(`→ ${host}`) &&
-		/os=(Linux|Darwin)/.test(infoMsg) &&
-		infoMsg.includes(`backend=${process.env.PI_REMOTE_EXEC_BACKEND ?? "posix"}`),
+		/os=(Linux|Darwin|Windows)/.test(infoMsg) &&
+		(expectedBackend ? infoMsg.includes(`backend=${expectedBackend}`) : /backend=(posix|powershell)/.test(infoMsg)),
 	"session_start reports host/os/backend",
 	JSON.stringify(notifications),
 );
@@ -398,21 +401,27 @@ console.log("\n=== target manager: ls / setup / bare alias ===");
 }
 
 // Leave no artifacts behind: remove the remote scratch dir and local temp dirs.
-spawnSync(
-	"ssh",
-	[
-		"-o",
-		"BatchMode=yes",
-		"-o",
-		"UserKnownHostsFile=/dev/null",
-		"-o",
-		"StrictHostKeyChecking=no",
-		...(port ? ["-p", port] : []),
-		host,
-		`rm -rf ${remoteExtWork}`,
-	],
-	{ stdio: "ignore" },
-);
+if (adbTransport) {
+	const serial = process.env.PIREMOTE_TEST_ADB_SERIAL?.trim() || host;
+	spawnSync("adb", ["-s", serial, "shell", `rm -rf ${remoteExtWork}`], { stdio: "ignore" });
+} else {
+	const sshBin = await resolveSshProgram({ host } as any, process.platform);
+	spawnSync(
+		sshBin,
+		[
+			"-o",
+			"BatchMode=yes",
+			"-o",
+			"UserKnownHostsFile=/dev/null",
+			"-o",
+			"StrictHostKeyChecking=no",
+			...(port ? ["-p", port] : []),
+			host,
+			`rm -rf ${remoteExtWork}`,
+		],
+		{ stdio: "ignore" },
+	);
+}
 rmSync(extHome, { recursive: true, force: true });
 
 console.log(`\nALL EXTENSION SMOKE TESTS PASSED (${passed} checks)`);

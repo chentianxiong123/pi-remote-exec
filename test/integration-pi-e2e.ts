@@ -21,6 +21,7 @@ import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { probeCapabilities, resolveSshProgram, type RemoteExecConfig } from "../src/remote-ops.ts";
 
 const host = process.argv[2] ?? "localhost";
 const port = process.argv[3] ?? "22";
@@ -205,7 +206,8 @@ async function runPi(
 		PI_REMOTE_EXEC_HOME: agentDir, // isolate the extension's own config dir (no real ~/.pi/pi-remote-exec)
 		PI_REMOTE_EXEC_SSH_ARGS: sshArgs,
 		PI_REMOTE_EXEC_PATH_MAP: `${process.cwd()}=${E2E_DIR}`,
-		PI_REMOTE_EXEC_SHELL: "login", // exercise the login-shell (busybox ash) path
+		// Exercise the login-shell (busybox ash) path on POSIX; Windows B auto-selects Git Bash.
+		...(IS_WINDOWS_B ? {} : { PI_REMOTE_EXEC_SHELL: "login" }),
 		PIREMOTE_SECRET_TEST: "topsecret-local", // must NOT reach the remote shell
 	};
 	// Transport override: the adb lane is exercised against a real device with
@@ -301,11 +303,60 @@ function sshcRun(cmd: string): string {
 // (ssh by default, adb when PIREMOTE_TEST_TRANSPORT=adb).
 const SHADOW_TRANSPORT = process.env.PIREMOTE_TEST_TRANSPORT?.trim() || "ssh";
 const SHADOW_SERIAL = process.env.PIREMOTE_TEST_ADB_SERIAL?.trim() || host;
+// Probe the target once so the test knows the execution lane (POSIX vs Windows)
+// and can adapt its own scaffolding + shadow checks (the extension already adapts).
+const targetCaps = await probeCapabilities({
+	host,
+	...(SHADOW_TRANSPORT === "adb" ? { transport: "adb" as const, adbSerial: SHADOW_SERIAL } : { sshArgs: sshArgList }),
+} as RemoteExecConfig);
+const IS_WINDOWS_B = targetCaps.backend === "powershell";
+// Use the same ssh client the extension uses (on Windows A that is Git's ssh;
+// the built-in OpenSSH hangs when stdout is a pipe).
+const SSH_BIN = await resolveSshProgram({ host, sshArgs: sshArgList } as RemoteExecConfig, process.platform);
+
 function shadowRun(cmd: string): string {
 	if (SHADOW_TRANSPORT === "adb") {
 		return (spawnSync("adb", ["-s", SHADOW_SERIAL, "shell", cmd], { encoding: "utf8" }).stdout ?? "").trim();
 	}
-	return (spawnSync("ssh", [...sshArgList, host, cmd], { encoding: "utf8" }).stdout ?? "").trim();
+	return (spawnSync(SSH_BIN, [...sshArgList, host, cmd], { encoding: "utf8" }).stdout ?? "").trim();
+}
+/** Run a PowerShell script on B (Windows targets) via ssh + -EncodedCommand. */
+function shadowPs(script: string): string {
+	const encoded = Buffer.from(script, "utf16le").toString("base64");
+	const out = spawnSync(SSH_BIN, [...sshArgList, host, `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`], {
+		encoding: "utf8",
+	});
+	return (out.stdout ?? "").trim();
+}
+const psq = (v: string) => `'${v.replace(/'/g, "''")}'`;
+
+function shadowMkdir(dir: string): void {
+	if (IS_WINDOWS_B) {
+		shadowPs(`if (Test-Path -LiteralPath ${psq(dir)}) { Remove-Item -LiteralPath ${psq(dir)} -Recurse -Force }; New-Item -ItemType Directory -Force -Path ${psq(dir)} | Out-Null`);
+	} else {
+		shadowRun(`rm -rf ${dir} && mkdir -p ${dir}`);
+	}
+}
+function shadowWriteFile(file: string, content: string): void {
+	if (IS_WINDOWS_B) {
+		shadowPs(`[IO.File]::WriteAllText(${psq(file)}, ${psq(content)})`);
+	} else {
+		// base64 avoids every shell/ssh quoting rule (content has newlines/quotes).
+		const b64 = Buffer.from(content, "utf8").toString("base64");
+		shadowRun(`printf '%s' '${b64}' | base64 -d > '${file}'`);
+	}
+}
+function shadowReadFile(file: string): string {
+	if (IS_WINDOWS_B) return shadowPs(`[Console]::Out.Write([IO.File]::ReadAllText(${psq(file)}))`);
+	return shadowRun(`cat ${file}`);
+}
+function shadowHostname(): string {
+	if (IS_WINDOWS_B) return shadowPs(`[Console]::Out.Write((& hostname))`);
+	return shadowRun("hostname");
+}
+function shadowHome(): string {
+	if (IS_WINDOWS_B) return shadowPs(`[Console]::Out.Write($env:USERPROFILE)`);
+	return shadowRun("echo $HOME");
 }
 function sshRun(cmd: string): string {
 	return shadowRun(cmd);
@@ -335,7 +386,7 @@ async function runRpcManualToggle(marker: string) {
 		PI_REMOTE_EXEC_HOME: agentDir, // isolate the extension's own config dir (no real ~/.pi/pi-remote-exec)
 		PI_REMOTE_EXEC_SSH_ARGS: sshArgs,
 		PI_REMOTE_EXEC_PATH_MAP: `${process.cwd()}=${E2E_DIR}`,
-		PI_REMOTE_EXEC_SHELL: "login",
+		...(IS_WINDOWS_B ? {} : { PI_REMOTE_EXEC_SHELL: "login" }),
 		PIREMOTE_SECRET_TEST: "topsecret-local", // must NOT reach the remote shell
 	};
 	// Same transport override as runPi (adb lane is exercised here too).
@@ -434,8 +485,8 @@ function expect(cond: boolean, label: string, detail = "") {
 
 async function main() {
 	// The session cwd (repo root) is mapped to E2E_DIR on B; make sure it exists before pi runs.
-	sshRun(`rm -rf ${E2E_DIR} && mkdir -p ${E2E_DIR}`);
-	const remoteHostname = sshRun("hostname");
+	shadowMkdir(E2E_DIR);
+	const remoteHostname = shadowHostname();
 
 	console.log(`\n=== scenario 1: basic tools via real pi --print (remote=${host} port=${port}) ===`);
 	const basicMarker = `PIREMOTE_E2E_${Date.now()}`;
@@ -452,8 +503,8 @@ async function main() {
 		expect(toolText.includes("PIENV=mock-1/mock"), "pi session vars (PI_MODEL/PI_PROVIDER) forwarded to remote shell", toolText);
 		expect(toolText.includes("LEAK=none"), "A's env (secret) is NOT forwarded to remote shell", toolText);
 		expect(Boolean(remoteHostname) && toolText.includes(remoteHostname), "tool result contains machine B hostname", `hn=${remoteHostname} toolText=${toolText}`);
-		expect(sshRun(`cat ${E2E_DIR}/marker.txt`) === "file-from-remote", "marker file written on B (shadow check via ssh)");
-		expect(sshRun(`cat ${E2E_DIR}/e2e-written.txt`) === "REAL_PI_WRITE_OK", "pi's write tool created the file on B (shadow check via ssh)");
+		expect(shadowReadFile(`${E2E_DIR}/marker.txt`) === "file-from-remote", "marker file written on B (shadow check via ssh)");
+		expect(shadowReadFile(`${E2E_DIR}/e2e-written.txt`) === "REAL_PI_WRITE_OK", "pi's write tool created the file on B (shadow check via ssh)");
 	} finally {
 		rmSync(basic.result.agentDir, { recursive: true, force: true });
 	}
@@ -471,7 +522,7 @@ async function main() {
 		expect(toolText.includes("CODE_READ=CODE_WRITE_OK"), "tools.write/read inside codemode hit B", toolText);
 		expect(toolText.includes(codeMarker), "tools.bash inside codemode ran remotely", toolText);
 		expect(Boolean(remoteHostname) && toolText.includes(remoteHostname), "codemode bash output contains machine B hostname", `hn=${remoteHostname} toolText=${toolText}`);
-		expect(sshRun(`cat ${E2E_DIR}/codemode-written.txt`) === "CODE_WRITE_OK", "codemode's write landed on B (shadow check via ssh)");
+		expect(shadowReadFile(`${E2E_DIR}/codemode-written.txt`) === "CODE_WRITE_OK", "codemode's write landed on B (shadow check via ssh)");
 		expect(all.includes("E2E_CODEMODE_DONE"), "final answer rendered for codemode scenario", all.slice(-400));
 	} finally {
 		rmSync(cm.result.agentDir, { recursive: true, force: true });
@@ -505,7 +556,7 @@ async function main() {
 	}
 
 	console.log(`\n=== scenario 5: /remote-exec on <host> toggled at runtime in RPC mode ===`);
-	sshcRun(`rm -rf ${E2E_DIR} && mkdir -p ${E2E_DIR}`);
+	shadowMkdir(E2E_DIR);
 	const rpcMarker = `PIREMOTE_RPC_${Date.now()}`;
 	const rpc = await runRpcManualToggle(rpcMarker);
 	try {
@@ -536,10 +587,11 @@ async function main() {
 	}
 
 	console.log(`\n=== scenario 6: no-trace prompt — remote cwd / AGENTS.md / skills fetched via ssh ===`);
-	sshcRun(`rm -rf ${E2E_DIR} && mkdir -p ${E2E_DIR}/.pi/skills/demo-skill`);
-	sshcRun(`printf 'REMOTE_AGENTS_MARKER_XYZ\\n' > ${E2E_DIR}/AGENTS.md`);
-	sshcRun(
-		`printf '%s\\n' '---' 'name: remote-demo-skill' 'description: REMOTE_SKILL_DESC_XYZ' '---' 'body' > ${E2E_DIR}/.pi/skills/demo-skill/SKILL.md`,
+	shadowMkdir(`${E2E_DIR}/.pi/skills/demo-skill`);
+	shadowWriteFile(`${E2E_DIR}/AGENTS.md`, "REMOTE_AGENTS_MARKER_XYZ\n");
+	shadowWriteFile(
+		`${E2E_DIR}/.pi/skills/demo-skill/SKILL.md`,
+		"---\nname: remote-demo-skill\ndescription: REMOTE_SKILL_DESC_XYZ\n---\nbody\n",
 	);
 	const promptMarker = `PIREMOTE_PROMPT_${Date.now()}`;
 	const promptRun = await runPi("rpc", promptMarker, [], "flag", false, true);
@@ -548,18 +600,23 @@ async function main() {
 		const sysMsg = (body?.messages ?? []).find((m: any) => m.role === "system" || m.role === "developer");
 		const sysText = typeof sysMsg?.content === "string" ? sysMsg.content : JSON.stringify(sysMsg?.content ?? "");
 		const promptToolText = extractToolResults(promptRun.result.stdout).join("\n");
+		// Windows B reports its own backslash paths (truthful to B); normalize separators
+		// for the path assertions so the same checks work on POSIX and Windows targets.
+		const norm = (v: string) => v.replace(/\\/g, "/");
+		const sysNorm = norm(sysText);
+		const e2eNorm = norm(E2E_DIR);
 		expect(promptRun.result.code === 0, "pi --print (prompt no-trace) exited 0", `code=${promptRun.result.code} stderr=${promptRun.result.stderr.slice(-800)}`);
-		expect(sysText.includes(`<cwd>\n${E2E_DIR}\n</cwd>`), "<cwd> is the mapped remote cwd", sysText.slice(0, 600));
-		expect(!sysText.includes(`<cwd>\n${process.cwd()}`), "<cwd> no longer shows A's cwd", sysText.slice(0, 600));
+		expect(sysNorm.includes(`<cwd>\n${e2eNorm}\n</cwd>`), "<cwd> is the mapped remote cwd", sysText.slice(0, 600));
+		expect(!sysNorm.includes(`<cwd>\n${norm(process.cwd())}`), "<cwd> no longer shows A's cwd", sysText.slice(0, 600));
 		expect(
-			sysText.includes("REMOTE_AGENTS_MARKER_XYZ") && sysText.includes(`<project_instructions path="${E2E_DIR}/AGENTS.md">`),
+			sysNorm.includes("REMOTE_AGENTS_MARKER_XYZ") && sysNorm.includes(`<project_instructions path="${e2eNorm}/AGENTS.md">`),
 			"<project_context> carries B's AGENTS.md with B path",
 			sysText.slice(-1200),
 		);
 		expect(
-			sysText.includes("remote-demo-skill") &&
-				sysText.includes("REMOTE_SKILL_DESC_XYZ") &&
-				sysText.includes(`<location>${E2E_DIR}/.pi/skills/demo-skill/SKILL.md</location>`),
+			sysNorm.includes("remote-demo-skill") &&
+				sysNorm.includes("REMOTE_SKILL_DESC_XYZ") &&
+				sysNorm.includes(`<location>${e2eNorm}/.pi/skills/demo-skill/SKILL.md</location>`),
 			"<skills> carries B's skill with B location",
 			sysText.slice(-1200),
 		);
@@ -568,10 +625,10 @@ async function main() {
 		// On a shared-filesystem pair (A and B are different OSes on one box) the skill
 		// NAMES may legitimately match, so the leak signal is A's HOME prefix appearing
 		// in a skill <location>, not the name.
-		const bHome = sshRun("echo $HOME");
+		const bHome = norm(shadowHome());
 		const aHome = process.env.HOME ?? "";
 		if (bHome && bHome !== aHome) {
-			expect(!sysText.includes(`${aHome}/.agents/skills`), "A's skills are not leaked into the prompt", sysText.slice(-1200));
+			expect(!sysNorm.includes(norm(`${aHome}/.agents/skills`)), "A's skills are not leaked into the prompt", sysText.slice(-1200));
 		} else {
 			console.log("  SKIP  A-skills-leak check (B home == A home — same machine)");
 		}
