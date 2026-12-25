@@ -24,6 +24,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 - [目标管理器：一个词切换机器](#目标管理器一个词切换机器)
 - [适配矩阵（每台 B 自动适配，零配置）](#适配矩阵每台-b-自动适配零配置)
 - [pi-rust 兼容](#pi-rust-兼容)
+- [pi-web / RPC / 其他宿主](#pi-web--rpc--其他宿主)
 - [配置](#配置)
 - [无痕提示词（把 prompt 的机器输入换成 B 的）](#无痕提示词把-prompt-的机器输入换成-b-的)
 - [MCP 直接用本地的](#mcp直接用本地的)
@@ -273,6 +274,14 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [transport=ssh os=Wi
 - QuickJS 的限制（原生 npm addon、极少数 `crypto` 算法、部分 `Intl` 格式化、`spawnSync` 的 Buffer stdio 差异）见 pi-rust README/GAPS；本扩展不依赖这些能力。
 - pi-rust 版本可能落后于上游 JS pi（如 0.13.9 缺上游 1.10.0 的 `<model>` 系统提示段），但不影响本扩展把工具/prompt 输入换成 B 的。
 - 对照：JS pi 1.10.0 上的完整测试套件（`smoke:*` / `smoke:e2e` / `musl-suite.sh`）保持全绿。
+
+---
+
+## pi-web / RPC / 其他宿主
+
+- **RPC（`pi --mode rpc`）**：已由 e2e 场景 5 实测验证——通过 RPC 发送 `/remote-exec on <host>` 运行时切换后，7 个工具真实落到 B，能力报告以 `extension_ui_request` 通知返回；`PI_REMOTE_EXEC_HOST=<host>` 同样可用。
+- **pi-web（`@agegr/pi-web`）**：理论兼容，无需本扩展做适配——pi-web 使用与 pi 相同的本地配置、会话文件与 extension/tool registry，`registerTool` 同名覆盖、Operations 接缝与 `before_agent_start` 无痕提示词都在 agent 核心层生效。激活方式：① 启动 pi-web 时在进程 env 设 `PI_REMOTE_EXEC_HOST=<host>`（对该进程所有会话生效）；② 在会话里用 `/remote-exec <alias>` 斜杠命令按会话切换（若 pi-web 暴露扩展命令）；③ 配合 per-host 档案。注意 pi-web 没有 `--remote-exec` / `--remote-cwd` 这类 CLI flag，工作目录用档案 `remoteCwd` 或 `/remote-exec on host` + 档案设定。
+- 其他自定义宿主只要按 pi 扩展规范加载 `src/index.ts`（或包）并实现 `ExtensionAPI` 即可；本扩展不依赖 TUI 专属能力（`ctx.ui.notify` 不可用时最多丢用户提示，不影响工具执行与无痕提示词）。
 
 ---
 
