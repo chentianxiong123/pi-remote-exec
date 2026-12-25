@@ -173,16 +173,16 @@ async function main() {
 	console.log(`\n=== byte-exact CRLF preservation ===`);
 	const crlf = "a\r\nbeta\r\nc\r\n";
 	await writeTool.execute("t5", { path: "crlf.txt", content: crlf }, undefined, undefined, ctx);
-	const rawBefore = (await createRemoteReadOperations(config).readFile(`${remoteWork}/crlf.txt`)).toString("utf8");
+	const rawBefore = (await createRemoteReadOperations(config).readFile("/pi-work/crlf.txt")).toString("utf8");
 	expect(rawBefore === crlf, "write stored CRLF bytes exactly", JSON.stringify(rawBefore));
 	await editTool.execute("t6", { path: "crlf.txt", edits: [{ oldText: "beta", newText: "BETA" }] }, undefined, undefined, ctx);
-	const rawAfter = (await createRemoteReadOperations(config).readFile(`${remoteWork}/crlf.txt`)).toString("utf8");
+	const rawAfter = (await createRemoteReadOperations(config).readFile("/pi-work/crlf.txt")).toString("utf8");
 	expect(rawAfter === "a\r\nBETA\r\nc\r\n", "edit preserved CRLF on untouched lines", JSON.stringify(rawAfter));
 
 	console.log(`\n=== path mapping (A /pi-work -> B ${remoteWork}) ===`);
 	let mappedFound = false;
 	try {
-		await createRemoteReadOperations(config).access(`${remoteWork}/hello.txt`);
+		await createRemoteReadOperations(config).access("/pi-work/hello.txt");
 		mappedFound = true;
 	} catch {
 		/* not found */
@@ -199,7 +199,9 @@ async function main() {
 	console.log(`\n=== command-plane guard (shell-less Windows remote) ===`);
 	// On a native Windows remote with no POSIX shell, the bash tool must fail with clear guidance
 	// instead of dumping garbled cmd.exe output (real-machine Windows acceptance finding).
-	if (caps.hasPowerShell && !caps.hasBash) {
+	// Only when there is genuinely no POSIX shell at all: a Windows remote with Git Bash
+	// auto-detected (gitBashPath) can run bash fine, so the guard does not apply.
+	if (caps.hasPowerShell && !caps.hasBash && !caps.gitBashPath) {
 		try {
 			await bashOps.exec("echo x", "/pi-work", { onData: () => {} });
 			fail("bash on a shell-less Windows remote throws a guidance error", "did not throw");

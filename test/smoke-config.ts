@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, saveHostConfigEntry, shellSplit } from "../src/config.ts";
-import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, missingCwdMessage, remoteCommand, resolveSshProgram, sshProgram } from "../src/remote-ops.ts";
+import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, missingCwdMessage, remoteCommand, resolveSshProgram, sshProgram, stripClixml } from "../src/remote-ops.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -253,7 +253,14 @@ console.log("\n=== command-plane script builders (pure) ===");
 	const prefix = "pwsh -NoProfile -NonInteractive -EncodedCommand ";
 	expect(win.startsWith(prefix), "windows: pwsh launcher + EncodedCommand", win.slice(0, 60));
 	const script = Buffer.from(win.slice(prefix.length), "base64").toString("utf16le");
-	expect(script.startsWith("$ErrorActionPreference = 'Stop'"), "windows: error action stop", script.slice(0, 60));
+	// $ProgressPreference MUST be first: PowerShell 5.1 serializes progress records as
+	// CLIXML onto stderr when it is a pipe, and the module-autoload progress fires on
+	// the very first cmdlet (Remove-Item) — setting it later lets the garbage leak.
+	expect(
+		script.startsWith("$ProgressPreference = 'SilentlyContinue'\n$ErrorActionPreference = 'Stop'"),
+		"windows: ProgressPreference silenced before any cmdlet (no CLIXML leak)",
+		script.slice(0, 80),
+	);
 	expect(script.includes("$env:PI_MODEL = 'm1'"), "windows: env set via psQuote", script);
 	expect(script.includes("Test-Path -LiteralPath 'C:/Users/a1/pire-work'"), "windows: cwd guard", script);
 	// Command is written to a UTF-8 temp file and run as `bash <file>` — never passed to `-c` argv
@@ -264,6 +271,15 @@ console.log("\n=== command-plane script builders (pure) ===");
 	expect(script.includes("& 'C:\\Program Files\\Git\\bin\\bash.exe' $__pireScript"), "windows: shell invoked with forward-slash temp script", script);
 	expect(script.includes("exit $__pireEc"), "windows: exit code propagated explicitly", script);
 	expect(missingCwdMessage("/x").includes("remote cwd not found: /x") && missingCwdMessage("/x").includes("setup"), "cwd missing hint shared by both backends");
+}
+
+console.log("\n=== stripClixml: PowerShell CLIXML noise never reaches the agent ===");
+{
+	expect(stripClixml("hello\n") === "hello\n", "plain text untouched");
+	const noisy = '#< CLIXML\r\nhello\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress"><MS><PR><AV>x</AV></PR></MS></Obj></Objs>';
+	expect(stripClixml(noisy) === "hello\n", "CLIXML header and Objs block stripped", JSON.stringify(stripClixml(noisy)));
+	const truncated = 'out\n#< CLIXML\n<Objs Version="1.1.0.1"><Obj S="progress">';
+	expect(stripClixml(truncated) === "out\n", "truncated CLIXML block stripped", JSON.stringify(stripClixml(truncated)));
 }
 
 console.log("\n=== A-side portability: ControlMaster off on win32 + sshProgram override ===");

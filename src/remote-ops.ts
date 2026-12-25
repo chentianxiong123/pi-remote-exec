@@ -289,6 +289,23 @@ export function closeControlMaster(config: RemoteExecConfig): Promise<void> {
 	});
 }
 
+/**
+ * Strip PowerShell CLIXML serialization noise from a captured stream
+ * (`#< CLIXML\n<Objs ...>...</Objs>`). Belt-and-braces on top of silencing
+ * $ProgressPreference: if PowerShell ever serializes a stream record to a
+ * redirected stderr, it must not reach the agent as visible output.
+ * Exported for unit tests.
+ */
+export function stripClixml(text: string): string {
+	if (!text.includes("#< CLIXML") && !text.includes("<Objs Version=")) return text;
+	let out = text.replace(/#< CLIXML\r?\n?/g, "");
+	// Remove complete <Objs ...>...</Objs> blocks (may span lines).
+	out = out.replace(/<Objs\b[^>]*>[\s\S]*?<\/Objs>/g, "");
+	// A truncated block without a closing tag (stream cut off): drop from <Objs to end.
+	out = out.replace(/<Objs\b[^>]*>[\s\S]*$/g, "");
+	return out;
+}
+
 export interface RemoteRunResult {
 	stdout: Buffer;
 	stderr: string;
@@ -397,7 +414,7 @@ export async function runRemote(config: RemoteExecConfig, script: string, option
 			}
 			resolve({
 				stdout: Buffer.concat(stdoutChunks),
-				stderr: Buffer.concat(stderrChunks).toString("utf8"),
+				stderr: stripClixml(Buffer.concat(stderrChunks).toString("utf8")),
 				exitCode: code,
 				signal: sig,
 			});
@@ -477,8 +494,12 @@ export function runPowerShell(
 	// Strip sshd-injected SSH_* vars inside the script — they are artifacts of
 	// OUR channel into B, not part of B's own environment (zero-awareness leak).
 	// Done in-script so it works no matter what the outer login shell is (cmd or PowerShell).
+	// $ProgressPreference must be set BEFORE any cmdlet runs: the first cmdlet
+	// triggers PowerShell's module autoload, whose "Preparing modules for first
+	// use" progress record is serialized as CLIXML onto stderr when stderr is a
+	// pipe (real-machine finding: "#< CLIXML ... <Objs>..." leaked into output).
 	const command = `${launcher} -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(
-		`Remove-Item Env:SSH_CONNECTION, Env:SSH_CLIENT, Env:SSH_TTY -ErrorAction SilentlyContinue; ${script}`,
+		`$ProgressPreference = 'SilentlyContinue'; Remove-Item Env:SSH_CONNECTION, Env:SSH_CLIENT, Env:SSH_TTY -ErrorAction SilentlyContinue; ${script}`,
 		"utf16le",
 	).toString("base64")}`;
 	return runRemote(config, command, options);
@@ -636,11 +657,13 @@ export interface RemoteBashScriptInput {
 export function buildWindowsBashScript(input: RemoteBashScriptInput): string {
 	const { command, mappedCwd, remoteEnv, remoteShell, powershellPath } = input;
 	const psLines = [
+		// Must come FIRST: PowerShell 5.1 serializes progress records as CLIXML onto
+		// stderr when stderr is a pipe, and the module-autoload progress ("Preparing
+		// modules for first use") fires on the very first cmdlet invocation.
+		`$ProgressPreference = 'SilentlyContinue'`,
 		`$ErrorActionPreference = 'Stop'`,
 		// sshd-injected SSH_* vars are artifacts of our channel, not B's environment — strip them.
 		`Remove-Item Env:SSH_CONNECTION, Env:SSH_CLIENT, Env:SSH_TTY -ErrorAction SilentlyContinue`,
-		// Windows PowerShell 5.1 leaks CLIXML progress records onto stdout in -EncodedCommand sessions.
-		`$ProgressPreference = 'SilentlyContinue'`,
 	];
 	for (const [key, value] of Object.entries(remoteEnv)) psLines.push(`$env:${key} = ${psQuote(value)}`);
 	if (mappedCwd) {
