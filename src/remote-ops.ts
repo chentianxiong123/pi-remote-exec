@@ -10,6 +10,7 @@
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
@@ -181,6 +182,46 @@ export function sshProgram(): string {
 	return process.env.PI_REMOTE_EXEC_SSH_BIN?.trim() || "ssh";
 }
 
+let resolvedSshProgram: string | undefined;
+
+/**
+ * Resolve the ssh client to spawn, asynchronously (cached).
+ *
+ * Windows A is declared Git-ssh-only: the built-in OpenSSH `ssh.exe` (System32)
+ * hangs when its stdout is a pipe — it delivers the first output chunk and then
+ * never exits, so every piped tool call would stall (real-machine finding). Git
+ * for Windows' `usr/bin/ssh.exe` behaves normally. So on win32 we REQUIRE Git's
+ * ssh at a standard install location; if it is missing we throw a clear,
+ * actionable error instead of silently using the broken client.
+ * `PI_REMOTE_EXEC_SSH_BIN` always wins (point it at any working ssh, e.g. WSL's).
+ * On other platforms this is just "ssh".
+ */
+export async function resolveSshProgram(
+	config: RemoteExecConfig,
+	platform: NodeJS.Platform = process.platform,
+): Promise<string> {
+	const envBin = process.env.PI_REMOTE_EXEC_SSH_BIN?.trim();
+	if (envBin) return envBin;
+	if (config.transport === "adb") return "adb";
+	if (platform !== "win32") return "ssh";
+	if (resolvedSshProgram !== undefined) return resolvedSshProgram;
+	const candidates = [
+		"C:\\Program Files\\Git\\usr\\bin\\ssh.exe",
+		"C:\\Program Files (x86)\\Git\\usr\\bin\\ssh.exe",
+	];
+	const found = candidates.find((p) => existsSync(p));
+	if (!found) {
+		throw new Error(
+			"pi-remote-exec: Windows A requires Git for Windows' ssh client " +
+				"(C:\\Program Files\\Git\\usr\\bin\\ssh.exe) — install Git for Windows, " +
+				"or set PI_REMOTE_EXEC_SSH_BIN to a working ssh (the built-in OpenSSH ssh.exe " +
+				"hangs with piped stdout).",
+		);
+	}
+	resolvedSshProgram = found;
+	return resolvedSshProgram;
+}
+
 /** True when the user's ssh args already configure connection multiplexing themselves. */
 function userConfiguredControlMaster(sshArgs: string[] | undefined): boolean {
 	return (sshArgs ?? []).some((arg) => /^(ControlMaster|ControlPath)(=|$)/i.test(arg));
@@ -236,13 +277,15 @@ export function closeControlMaster(config: RemoteExecConfig): Promise<void> {
 	if (config.transport === "adb") return Promise.resolve();
 	if (!sock) return Promise.resolve();
 	return new Promise<void>((resolve) => {
-		const child = spawn(
-			sshProgram(),
-			["-O", "exit", ...(config.sshArgs ?? []), "-o", `ControlPath=${sock}`, config.host],
-			{ stdio: "ignore" },
-		);
-		child.on("error", () => resolve());
-		child.on("close", () => resolve());
+		void resolveSshProgram(config).then((program) => {
+			const child = spawn(
+				program,
+				["-O", "exit", ...(config.sshArgs ?? []), "-o", `ControlPath=${sock}`, config.host],
+				{ stdio: "ignore" },
+			);
+			child.on("error", () => resolve());
+			child.on("close", () => resolve());
+		});
 	});
 }
 
@@ -269,21 +312,21 @@ export interface RemoteRunOptions {
  * owns the connection. Everything downstream (scripts, backends, env policy) is
  * identical, which is what keeps the agent unaware of the transport.
  */
-export function remoteCommand(config: RemoteExecConfig, script: string): { program: string; args: string[] } {
+export async function remoteCommand(config: RemoteExecConfig, script: string): Promise<{ program: string; args: string[] }> {
 	if (config.transport === "adb") {
 		const serial = config.adbSerial?.trim() || config.host;
 		return { program: "adb", args: ["-s", serial, "shell", script] };
 	}
-	return { program: sshProgram(), args: [...buildSshArgs(config), config.host, script] };
+	return { program: await resolveSshProgram(config), args: [...buildSshArgs(config), config.host, script] };
 }
 
 /**
  * Run a shell script on the remote machine and capture its stdout (bytes) and stderr (text).
  * Used by the file operations; stdout is kept binary-exact (no PTY, no transformation).
  */
-export function runRemote(config: RemoteExecConfig, script: string, options: RemoteRunOptions = {}): Promise<RemoteRunResult> {
+export async function runRemote(config: RemoteExecConfig, script: string, options: RemoteRunOptions = {}): Promise<RemoteRunResult> {
+	const cmd = await remoteCommand(config, script);
 	return new Promise<RemoteRunResult>((resolve, reject) => {
-		const cmd = remoteCommand(config, script);
 		const child = spawn(cmd.program, cmd.args, {
 			stdio: [options.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
 		});
@@ -687,7 +730,7 @@ export function createRemoteBashOperations(config: RemoteExecConfig, getSessionE
 				powershellPath: config.powershellPath,
 			});
 
-			const cmd = remoteCommand(config, remoteScript);
+			const cmd = await remoteCommand(config, remoteScript);
 
 			return new Promise<{ exitCode: number | null }>((resolve, reject) => {
 				const child = spawn(cmd.program, cmd.args, { stdio: ["ignore", "pipe", "pipe"] });

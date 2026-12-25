@@ -104,6 +104,8 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 
 ## 快速开始
 
+**A 机前提**：Node（pi 宿主）。**Windows A 额外要求 Git for Windows**（提供正常的 ssh 客户端；见[适配矩阵](#适配矩阵每台-b-自动适配零配置)）。
+
 **B 机前提**：二选一——
 - **ssh 传输（默认）**：B 跑着 `sshd`。
 - **adb 传输**：B 是 Android 设备（`adb devices` 可见），**不需要 sshd**。`PI_REMOTE_EXEC_TRANSPORT=adb`（+ 可选 `PI_REMOTE_EXEC_ADB_SERIAL`），或档案里 `transport=adb`。
@@ -197,7 +199,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 - **传输层可换**：`transport=ssh`（默认）或 `transport=adb`（`adb -s <serial> shell <script>`，无 ControlMaster/BatchMode；其余一切——工具定义、脚本、后端、env 政策、无痕提示词——与 ssh 车道完全一致，agent 无感）。`grep` 需要 `rg`；图像嗅探需要 `head -c`，老 Android toolbox 无 `head -c` 时自动回落 `dd bs=1 count=N`。
 - 手动覆盖：全局 env（`PI_REMOTE_EXEC_SHELL` / `_BACKEND` / `_POWERSHELL`）或按机器的档案字段。
 - **为什么 Windows 命令面要 Git Bash**：bash 工具的输入是 bash 语言，只有 POSIX shell 能解释；PowerShell 不能执行 bash 语法（不翻译、不伪造）。这跟 pi 自己在 Windows 上的做法一致（pi 的默认 `bash` 工具在 Windows 上同样解析到 Git Bash）。要 PowerShell 语义的话，可在 bash 里嵌套 `powershell -Command …`，或看 [TODO](#已知边界与-todo)（独立 `powershell` 工具，暂不做）。
-- **跨平台（A 侧 = pi 所在机器）**：A 侧是纯 Node（`spawn("ssh", args)` 数组、无本地 shell、`os.tmpdir()`）——Linux / macOS / WSL 已验证；**Windows A**：代码已适配——`win32` 自动禁用 ControlMaster（Win32 OpenSSH 不支持 mux；用户 `sshArgs` 显式设了仍尊重）、`PI_REMOTE_EXEC_SSH_BIN` 可指定 ssh.exe、`mapPath` 支持 `C:\...` 前缀；真机验证待做（见 TODO）。B 侧与 A 平台无关（能力探测）。
+- **跨平台（A 侧 = pi 所在机器）**：A 侧是纯 Node（`spawn` 数组、无本地 shell、`os.tmpdir()`）——Linux / macOS / WSL 已验证；**Windows A**：代码已适配且真机验证——`win32` 自动禁用 ControlMaster（Win32 OpenSSH 不支持 mux；用户 `sshArgs` 显式设了仍尊重）、`PI_REMOTE_EXEC_SSH_BIN` 可指定 ssh.exe、`mapPath` 支持 `C:\...` 前缀。**Windows A 只认 Git for Windows 的 ssh**：`resolveSshProgram` 在 win32 上要求 `C:\Program Files\Git\usr\bin\ssh.exe`（或 Program Files (x86)），找不到就报「装 Git for Windows 或设 PI_REMOTE_EXEC_SSH_BIN」的清晰错误——因为 Windows 自带的 `System32\OpenSSH\ssh.exe` 在 stdout 接管道时会挂死（实测：只吐第一段输出、进程不退出，所有管道调用都会卡住；Git 的 ssh 正常）。B 侧与 A 平台无关（能力探测）。
 
 ---
 

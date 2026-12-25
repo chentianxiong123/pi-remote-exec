@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, saveHostConfigEntry, shellSplit } from "../src/config.ts";
-import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, missingCwdMessage, remoteCommand, sshProgram } from "../src/remote-ops.ts";
+import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, missingCwdMessage, remoteCommand, resolveSshProgram, sshProgram } from "../src/remote-ops.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -294,9 +294,31 @@ console.log("\n=== A-side portability: ControlMaster off on win32 + sshProgram o
 	else process.env.PI_REMOTE_EXEC_SSH_BIN = savedSshBin;
 }
 
-console.log("\n=== transport: adb vs ssh command assembly ===");
+console.log("\n=== Windows A: Git ssh is required (no silent fallback) ===");
 {
-	const sshCmd = remoteCommand({ host: "laptop" }, "echo hi");
+	// Non-Windows: plain "ssh".
+	expect((await resolveSshProgram({ host: "h" }, "linux")) === "ssh", "linux uses ssh from PATH");
+	// Win32 without Git (this machine has no C:\Program Files\Git): clear actionable
+	// error, never the hanging System32 ssh. On a real Windows A with Git installed
+	// the standard-path branch is exercised by the real-machine acceptance.
+	let threw = "";
+	try {
+		await resolveSshProgram({ host: "h" }, "win32");
+	} catch (e) {
+		threw = String((e as Error).message);
+	}
+	expect(
+		threw.includes("requires Git for Windows") && threw.includes("PI_REMOTE_EXEC_SSH_BIN"),
+		"win32 without Git throws an actionable error",
+		threw,
+	);
+	// adb transport never touches ssh.
+	expect((await resolveSshProgram({ host: "h", transport: "adb" }, "win32")) === "adb", "adb ignores ssh resolution");
+}
+
+console.log("\n=== transport: adb vs ssh command assembly ===");
+await (async () => {
+	const sshCmd = await remoteCommand({ host: "laptop" }, "echo hi");
 	expect(sshCmd.program === "ssh", "ssh transport program", sshCmd.program);
 	expect(
 		sshCmd.args[sshCmd.args.length - 2] === "laptop" && sshCmd.args[sshCmd.args.length - 1] === "echo hi",
@@ -304,16 +326,16 @@ console.log("\n=== transport: adb vs ssh command assembly ===");
 		sshCmd.args.join(" "),
 	);
 	expect(sshCmd.args.includes("BatchMode=yes"), "ssh transport keeps BatchMode", sshCmd.args.join(" "));
-	const adbCmd = remoteCommand({ host: "192.168.31.124:5555", transport: "adb" }, "echo hi");
+	const adbCmd = await remoteCommand({ host: "192.168.31.124:5555", transport: "adb" }, "echo hi");
 	expect(
 		JSON.stringify(adbCmd) === JSON.stringify({ program: "adb", args: ["-s", "192.168.31.124:5555", "shell", "echo hi"] }),
 		"adb transport: adb -s <serial> shell <script>",
 		JSON.stringify(adbCmd),
 	);
 	expect(
-		remoteCommand({ host: "phone", transport: "adb", adbSerial: "emulator-5554" }, "x").args[1] === "emulator-5554",
+		(await remoteCommand({ host: "phone", transport: "adb", adbSerial: "emulator-5554" }, "x")).args[1] ===
+			"emulator-5554",
 		"adbSerial overrides the host as the serial",
-		JSON.stringify(remoteCommand({ host: "phone", transport: "adb", adbSerial: "emulator-5554" }, "x")),
 	);
 	expect(controlMasterSocket({ host: "h", transport: "adb" }, "linux") === null, "adb has no ControlMaster socket");
 	expect(controlMasterSocket({ host: "h", transport: "ssh" }, "linux") !== null, "ssh keeps ControlMaster");
@@ -331,6 +353,6 @@ console.log("\n=== transport: adb vs ssh command assembly ===");
 	expect(merged.transport === "adb" && merged.adbSerial === "s1", "file profile wins over env");
 	const kept = applyHostConfig({ host: "phone" }, { transport: "ssh" });
 	expect(kept.transport === "ssh" && kept.adbSerial === undefined, "file profile ssh keeps env unset");
-}
+})();
 
 console.log(`\nALL CONFIG SMOKE TESTS PASSED (${passed} checks)`);
