@@ -147,10 +147,18 @@ export function mapPath(path: string, pathMap: RemoteExecConfig["pathMap"]): str
 	for (const [from, to] of pathMap) {
 		const fromNorm = from.replace(/[\\/]+$/, "");
 		if (!fromNorm) continue;
-		if (!path.startsWith(fromNorm)) continue;
-		const sep = path[fromNorm.length];
-		if (path.length !== fromNorm.length && sep !== "/" && sep !== "\\") continue;
-		const rest = path.slice(fromNorm.length);
+		// Windows A mirror of the POSIX mangling below: pi's path resolver on win32 turns a
+		// POSIX-looking absolute base (e.g. the test/rooted cwd "/pi-work") into
+		// "C:\pi-work\x". When `from` is POSIX-absolute and the incoming path carries a
+		// drive letter, compare against the drive-stripped form so the mapping still applies.
+		let candidate = path;
+		if (!candidate.startsWith(fromNorm) && fromNorm.startsWith("/") && /^[A-Za-z]:[\\/]/.test(candidate)) {
+			candidate = candidate.slice(2).replace(/\\/g, "/");
+		}
+		if (!candidate.startsWith(fromNorm)) continue;
+		const sep = candidate[fromNorm.length];
+		if (candidate.length !== fromNorm.length && sep !== "/" && sep !== "\\") continue;
+		const rest = candidate.slice(fromNorm.length);
 		// The model wrote an absolute Windows/B path (e.g. "C:/work/x"); pi's path resolver on A
 		// (POSIX) treated it as relative and produced "<sessionCwd>/C:/work/x". Unwrap it so the
 		// tool acts on the path the model meant, and errors show it (not a doubled fake path).

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, saveHostConfigEntry, shellSplit } from "../src/config.ts";
-import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, missingCwdMessage, remoteCommand, resolveSshProgram, sshProgram, stripClixml } from "../src/remote-ops.ts";
+import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, mapPath, missingCwdMessage, remoteCommand, resolveSshProgram, sshProgram, stripClixml } from "../src/remote-ops.ts";
 
 let passed = 0;
 function expect(cond: boolean, label: string, detail = "") {
@@ -271,6 +271,19 @@ console.log("\n=== command-plane script builders (pure) ===");
 	expect(script.includes("& 'C:\\Program Files\\Git\\bin\\bash.exe' $__pireScript"), "windows: shell invoked with forward-slash temp script", script);
 	expect(script.includes("exit $__pireEc"), "windows: exit code propagated explicitly", script);
 	expect(missingCwdMessage("/x").includes("remote cwd not found: /x") && missingCwdMessage("/x").includes("setup"), "cwd missing hint shared by both backends");
+}
+
+console.log("\n=== mapPath: Windows A path resolver mangling (C:\\pi-work for /pi-work) ===");
+{
+	expect(
+		mapPath("C:\\pi-work\\crlf.txt", [["/pi-work", "/tmp/pi-work"]]) === "/tmp/pi-work/crlf.txt",
+		"win32 drive-letter form of a POSIX from-prefix maps to B",
+		mapPath("C:\\pi-work\\crlf.txt", [["/pi-work", "/tmp/pi-work"]]),
+	);
+	expect(
+		mapPath("C:\\pi-work", [["/pi-work", "C:/Users/a1/pire-work"]]) === "C:/Users/a1/pire-work",
+		"exact match of drive-letter form maps too",
+	);
 }
 
 console.log("\n=== stripClixml: PowerShell CLIXML noise never reaches the agent ===");
