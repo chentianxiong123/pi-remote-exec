@@ -105,7 +105,7 @@ function startMockLlm(scenario: Scenario, marker: string) {
 					return toolCall(
 						"bash",
 						{
-							command: `echo ${marker} && hostname && uname -s && echo "PIENV=$PI_MODEL/$PI_PROVIDER" && echo "LEAK=\${PIREMOTE_SECRET_TEST:-none}" && echo file-from-remote > ${E2E_DIR}/marker.txt`,
+							command: `echo ${marker} && hostname && uname -s && echo "PIENV=$PI_MODEL/$PI_PROVIDER" && echo "LEAK=\${PIREMOTE_SECRET_TEST:-none}" && echo "SSHENV=$(env | grep -c '^SSH_' || true)" && echo file-from-remote > ${E2E_DIR}/marker.txt`,
 						},
 						"call_basic_1",
 					);
@@ -502,6 +502,7 @@ async function main() {
 		expect(all.includes("E2E_DONE"), "final assistant answer rendered", all.slice(-500));
 		expect(toolText.includes("PIENV=mock-1/mock"), "pi session vars (PI_MODEL/PI_PROVIDER) forwarded to remote shell", toolText);
 		expect(toolText.includes("LEAK=none"), "A's env (secret) is NOT forwarded to remote shell", toolText);
+		expect(toolText.includes("SSHENV=0"), "sshd-injected SSH_* vars are stripped on B (zero-awareness fence)", toolText);
 		expect(Boolean(remoteHostname) && toolText.includes(remoteHostname), "tool result contains machine B hostname", `hn=${remoteHostname} toolText=${toolText}`);
 		expect(shadowReadFile(`${E2E_DIR}/marker.txt`) === "file-from-remote", "marker file written on B (shadow check via ssh)");
 		expect(shadowReadFile(`${E2E_DIR}/e2e-written.txt`) === "REAL_PI_WRITE_OK", "pi's write tool created the file on B (shadow check via ssh)");
@@ -600,6 +601,7 @@ async function main() {
 		const sysMsg = (body?.messages ?? []).find((m: any) => m.role === "system" || m.role === "developer");
 		const sysText = typeof sysMsg?.content === "string" ? sysMsg.content : JSON.stringify(sysMsg?.content ?? "");
 		const promptToolText = extractToolResults(promptRun.result.stdout).join("\n");
+		expect(!sysText.includes("<docs>"), "<docs> section is dropped in remote mode (A's pi paths cannot be true on B)", sysText.slice(-500));
 		// Windows B reports its own backslash paths (truthful to B); normalize separators
 		// for the path assertions so the same checks work on POSIX and Windows targets.
 		const norm = (v: string) => v.replace(/\\/g, "/");

@@ -22,6 +22,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 - [无痕提示词（把 prompt 的机器输入换成 B 的）](#无痕提示词把-prompt-的机器输入换成-b-的)
 - [MCP 直接用本地的](#mcp直接用本地的)
 - [边界：哪些在 B，哪些在 A](#边界哪些在-b哪些在-a)
+- [零感知围栏（自动守卫清单）](#零感知围栏自动守卫清单)
 - [环境变量政策](#环境变量政策)
 - [Windows / PowerShell 与 Git Bash](#windows--powershell-与-git-bash)
 - [musl / 精简镜像](#musl--精简镜像)
@@ -41,7 +42,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 | **agent 无感** | 用 pi 官方 Operations 接缝重建内置工具（同名覆盖）；schema / prompt / guidelines / renderer 逐字节一致；prompt 的 cwd/AGENTS.md/skills 从 B 拉取 |
 | **零部署** | B 只需跑着 `sshd`：POSIX userland（Linux/macOS/BSD/Alpine…）或 Windows 自带 PowerShell；**不装 daemon / 运行时 / helper**（`grep` 需 B 上有 `rg`） |
 | **自动适配** | 能力探测自动选后端（POSIX / PowerShell）与命令 shell（bash / Git Bash / 登录 shell）；每台机器独立探测，全局 env 只在需要覆盖时才设 |
-| **跨平台** | Linux / macOS / Alpine(musl) / Windows 11（真机验收）——见[适配矩阵](#适配矩阵每台-b-自动适配零配置) |
+| **跨平台** | B：Linux / macOS / Alpine(musl) / Windows 11（PowerShell + Git Bash）/ Android（adb，无需 sshd）；A：Linux / macOS / Windows 11（pi-rust 0.13.9 真机验收）——见[适配矩阵](#适配矩阵每台-b-自动适配零配置) |
 | **目标管理器** | ssh config 别名 = 传输层地址本；扩展档案（`~/.pi/pi-remote-exec/config.json`）= 行为层（工作目录/后端/shell/路径映射）；日常一个词 `pi --remote-exec win11` |
 | **无痕提示词** | 只替换 pi 原版 prompt builder 的机器派生输入（`cwd` / `contextFiles` / `skills`），不新增 section、不改措辞 |
 | **MCP 用本地的** | MCP 服务器一律来自 **A** 的 `~/.pi/agent/mcp.json`（pi 原样加载）；B 的 `mcp.json` 不接管、不包装 | 
@@ -85,7 +86,7 @@ pi.registerTool(bash);   // 同名注册 → 整体顶掉内置 bash
 
 ### 数据流
 
-```
+```text
 pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {onData, signal, timeout})
                                                       │  (本扩展的远端实现)
                                                       ▼
@@ -144,8 +145,8 @@ PI_REMOTE_EXEC_HOST=192.168.31.124:5555 PI_REMOTE_EXEC_TRANSPORT=adb pi --print 
 
 激活时会弹一条**只给用户看的**能力报告：
 
-```
-pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gitbash backend=powershell no-rg]
+```text
+pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [transport=ssh os=Windows shell=gitbash backend=powershell no-rg]
 ```
 
 ---
@@ -161,10 +162,11 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 
 ```bash
 /remote-exec ls
-# ✓ win11    a1@192.168.31.12:2201   backend=powershell(显式)  shell=gitbash(显式)  cwd=C:/Users/a1/pire-work
-# · debian   192.168.31.144:22       backend=auto              shell=auto           (no profile — defaults apply)
+# ✓ win11    a1@192.168.31.12:2201   transport=ssh  backend=powershell(显式)  shell=gitbash(显式)  cwd=C:/Users/a1/pire-work
+# · debian   192.168.31.144:22       transport=ssh  backend=auto              shell=auto           (no profile — defaults apply)
 
 /remote-exec setup win11 backend=powershell remoteCwd=C:/Users/a1/pire-work
+/remote-exec setup phone transport=adb adbSerial=192.168.31.124:5555 remoteCwd=/sdcard/pi-work
 ```
 
 **档案文件**：`~/.pi/pi-remote-exec/config.json`（`PI_REMOTE_EXEC_HOME` 可覆盖目录）。
@@ -175,8 +177,9 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
   - `remoteCwd`：B 上的工作目录——激活时把会话 cwd 映射到它（最常用，替代一大串 pathMap）。
   - `pathMap`：`{ "A前缀": "B前缀" }` 多项目映射（与 env 的 pathMap 合并，同前缀档案胜）。
   - `shell`：`auto` / `login` / 路径；`backend`：`auto | posix | powershell`；`powershell`：数据面 PS 可执行名；`sshArgs`：同 env 语法。
+  - `transport`：`ssh`（默认）或 `adb`；`adbSerial`：adb 设备序列号（`transport=adb` 时默认用别名/host 本身）。
 - **优先级：档案 > 全局 env > 自动探测**（按字段覆盖；`pathMap` 合并）。
-- 设置命令是严格 `key=value`（`backend|shell|remoteCwd|pathMap|sshArgs|powershell`）。
+- 设置命令是严格 `key=value`（`backend|shell|remoteCwd|pathMap|sshArgs|powershell|transport|adbSerial`）。
 - 文件解析失败只警告不中断；激活报告显示 shell 来源 `(host-config)` / `(env)` / 无后缀=自动。
 - 激活时 `pi.appendEntry("pi-remote-exec", { host })` 给会话打目标标签（只在本地会话落盘，不发模型）。
 - 切换目标（会话内 `/remote-exec <另一个别名>`）会先清理上一个目标的 ssh master。
@@ -199,7 +202,11 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 - **传输层可换**：`transport=ssh`（默认）或 `transport=adb`（`adb -s <serial> shell <script>`，无 ControlMaster/BatchMode；其余一切——工具定义、脚本、后端、env 政策、无痕提示词——与 ssh 车道完全一致，agent 无感）。`grep` 需要 `rg`；图像嗅探需要 `head -c`，老 Android toolbox 无 `head -c` 时自动回落 `dd bs=1 count=N`。
 - 手动覆盖：全局 env（`PI_REMOTE_EXEC_SHELL` / `_BACKEND` / `_POWERSHELL`）或按机器的档案字段。
 - **为什么 Windows 命令面要 Git Bash**：bash 工具的输入是 bash 语言，只有 POSIX shell 能解释；PowerShell 不能执行 bash 语法（不翻译、不伪造）。这跟 pi 自己在 Windows 上的做法一致（pi 的默认 `bash` 工具在 Windows 上同样解析到 Git Bash）。要 PowerShell 语义的话，可在 bash 里嵌套 `powershell -Command …`，或看 [TODO](#已知边界与-todo)（独立 `powershell` 工具，暂不做）。
-- **跨平台（A 侧 = pi 所在机器）**：A 侧是纯 Node（`spawn` 数组、无本地 shell、`os.tmpdir()`）——Linux / macOS / WSL 已验证；**Windows A**：代码已适配且真机验证——`win32` 自动禁用 ControlMaster（Win32 OpenSSH 不支持 mux；用户 `sshArgs` 显式设了仍尊重）、`PI_REMOTE_EXEC_SSH_BIN` 可指定 ssh.exe、`mapPath` 支持 `C:\...` 前缀。**Windows A 只认 Git for Windows 的 ssh**：`resolveSshProgram` 在 win32 上要求 `C:\Program Files\Git\usr\bin\ssh.exe`（或 Program Files (x86)），找不到就报「装 Git for Windows 或设 PI_REMOTE_EXEC_SSH_BIN」的清晰错误——因为 Windows 自带的 `System32\OpenSSH\ssh.exe` 在 stdout 接管道时会挂死（实测：只吐第一段输出、进程不退出，所有管道调用都会卡住；Git 的 ssh 正常）。B 侧与 A 平台无关（能力探测）。
+- **跨平台（A 侧 = pi 所在机器）**：A 侧是纯 Node（`spawn` 数组、无本地 shell、`os.tmpdir()`）——Linux / macOS（pi-rust 0.13.9）/ **Windows 11（pi-rust 0.13.9，真机验收）** 均验证。
+  - `win32` 自动禁用 ControlMaster（Win32 OpenSSH 不支持 mux；用户 `sshArgs` 显式设了仍尊重）。
+  - **Windows A 只认 Git for Windows 的 ssh**（`resolveSshProgram`）：要求 `C:\Program Files\Git\usr\bin\ssh.exe`（或 Program Files (x86)），找不到就报「装 Git for Windows 或设 `PI_REMOTE_EXEC_SSH_BIN`」的清晰错误。原因（真机实测）：Windows 自带 `System32\OpenSSH\ssh.exe` 在 stdout 接管道时会挂死——只吐第一段输出、进程不退出，任何管道调用都会卡住；Git 的 ssh 正常。`PI_REMOTE_EXEC_SSH_BIN` 始终最优先。
+  - **Windows A 路径解析**：pi 在 win32 上会把 POSIX 风格绝对路径（如 `/pi-work`）解析成 `C:\pi-work`；`mapPath` 在 `from` 是 POSIX 绝对前缀、输入带盘符时按去盘符形式匹配，映射仍生效（单测覆盖）。
+  - B 侧与 A 平台无关（能力探测）。
 
 ---
 
@@ -207,11 +214,9 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 
 本扩展可以作为 **pi-rust**（Rust 版 pi，扩展跑在内嵌 QuickJS + Node 内建模块上，不需要 Node）的 A 侧扩展加载，方法与 JS pi 相同：放到 `~/.pi/agent/extensions/pi-remote-exec.ts`（或 `pi -e <repo>/src/index.ts`）。
 
-**已实测**（macOS x86_64，pi-rust **0.13.9**，A → Linux B）：
-- 7 个工具（`bash` / `read` / `write` / `edit` + opt-in 的 `ls` / `find` / `grep`）全部远端执行成功
-- `before_agent_start` 无痕提示词注入生效（`<cwd>`、`<project_context>`、`<skills>` 来自 B）
-- `pi extensions list` 自动发现 `~/.pi/agent/extensions/*.ts`
-- 实测命令链：`pi --remote-exec <host>` / `--tools +ls,+find,+grep` / TUI `/remote-exec on <host>` 均可用
+**已实测**（pi-rust **0.13.9**，两个 A 宿主）：
+- **macOS x86_64 → Linux B**：7 个工具（`bash` / `read` / `write` / `edit` + opt-in 的 `ls` / `find` / `grep`）全部远端执行成功；`before_agent_start` 无痕提示词注入生效；`pi extensions list` 自动发现 `~/.pi/agent/extensions/*.ts`；`pi --remote-exec <host>` / `--tools +ls,+find,+grep` / TUI `/remote-exec on <host>` 均可用。
+- **Windows 11（x86_64）→ Linux B**：同 7 工具 + e2e 44 项全绿（`smoke:file` 65 / `smoke:readonly` 22 / `smoke:ext` 109 / `smoke:profile` 14 / `smoke:remote-ops` ✓）。Windows A 只认 Git 的 ssh（见适配矩阵）；`PI_REMOTE_EXEC_SSH_BIN` 可显式覆盖。
 
 为兼容 pi-rust 的扩展宿主 shim（`host/coding_agent.js`）做了两处适配：
 1. **`ls` / `find` / `grep` 不再向 pi 工厂传 `operations`**：pi-rust shim 对这三个工具抛 `Custom operations are not supported for the X tool`（它只在 `read/write/edit/bash/powershell` 上转发自定义 operations）。改为克隆 pi 原定义（schema / 描述 / renderers 仍逐字节一致）只覆盖 `execute()`（`grep` 本来就这样，见“怎么做到 agent 无感”）；`ls` / `find` 走 `createRemoteLsDefinition` / `createRemoteFindDefinition`，逻辑照 pi 的 ls.ts / find.ts，I/O 换成本扩展的远端 ops。
@@ -241,7 +246,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 | `PI_REMOTE_EXEC_ENV` | 额外显式传给远端命令的环境变量：`KEY=value` 直接设；裸 `KEY` 从 pi 进程环境转发；逗号分隔 | `NODE_ENV=development,HTTP_PROXY,GIT_AUTHOR_NAME` |
 | `PI_REMOTE_EXEC_SSH_CONFIG` | `/remote-exec ls` 读的 ssh config 路径（默认 `~/.ssh/config`；仅影响展示） | `~/.ssh/config` |
 | `PI_REMOTE_EXEC_HOME` | 扩展专属配置目录（默认 `~/.pi/pi-remote-exec`） | `/tmp/pire-home` |
-| `PI_REMOTE_EXEC_SSH_BIN` | 可选。A 上使用的 ssh 客户端（默认 `ssh`；Windows 10+ 自带 OpenSSH 在 PATH） | `C:\Windows\System32\OpenSSH\ssh.exe` |
+| `PI_REMOTE_EXEC_SSH_BIN` | 可选，**始终最优先**的 ssh 客户端。默认：POSIX `ssh`；Windows A 为 Git for Windows 的 `C:\Program Files\Git\usr\bin\ssh.exe`（找不到会报清晰错误，绝不静默回落 System32 OpenSSH） | `C:\Program Files\Git\usr\bin\ssh.exe` |
 
 **默认（未设 HOST、未传 `--remote-exec`、未执行 `/remote-exec on`）扩展不注册任何工具，保持内置本地行为。**
 
@@ -256,7 +261,8 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 | `cwd` → `<cwd>` | pathMap 后的远端会话 cwd | `opts.cwd = mapPath(...)` |
 | `contextFiles` → `<project_context>` | 按 pi 原版规则在 B 上找 AGENTS.override.md / AGENTS.md / AGENTS.MD / CLAUDE.md / CLAUDE.MD（B 的 agent dir 全局 + 从 cwd 向上，外层→内层），内容与 B 路径原样带回 | `src/remote-profile.ts` |
 | `skills` → `<skills>` | 按 pi 原版 skills 发现规则在 B 上找（`$AGENT_DIR/skills`、`~/.agents/skills`、`<cwd>/.pi/skills`、`<cwd>/.agents/skills`；含 SKILL.md 即视为 skill root 不再递归；frontmatter 解析复用 pi 的 `parseFrontmatter`），`<location>` 是 B 路径 | 同上 |
-| `docs` / `rules` / `tools` / `model` | 原样不动 | 工具工厂保证逐字节一致；`PI_*` 已转发 |
+| `rules` / `tools` / `codemode` | 原样不动 | 工具工厂保证逐字节一致；`PI_*` 已转发 |
+| `docs` | **整段删除** | `before_agent_start` 取渲染后的 system prompt，剥掉 `<docs>…</docs>` 后以 `systemPrompt` 返回（A 的 pi 安装路径在 B 不成真） |
 
 - 采集时机：激活时走一次 SSH 拉取；`before_agent_start` 里按当前会话 cwd 校验/懒取；失败降级不覆盖并警告。
 - 尊重 pi 自己的开关：`--no-context-files` / `--no-skills` 时不注入对应远端内容。
@@ -279,6 +285,29 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [os=Windows shell=gi
 - **唯一要认账的边界**：MCP 用的是 A 的网络/本地（playwright 用 A 的 Chrome 与 profile、loopback 指向 A 的 localhost）。B 上跑的服务若要给 agent 用，配在 **A** 的 `mcp.json` 里（必要时经 A 能达的地址暴露）。
 - 「敲的命令真在 B 的 CPU 上跑」不受影响：机器工具全在 B；codemode 只是调工具的外壳；MCP 一律在 A。
 
+## 零感知围栏（自动守卫清单）
+
+「agent 不知道自己在操作哪台机器」不是口号，每条都对应可复核的机制 + 自动化断言（括号内是覆盖它的测试）：
+
+| 围栏 | 机制 | 守卫 |
+|---|---|---|
+| 工具 schema/描述/guidelines/renderer 与 pi 内置逐字节一致 | 用 pi 自己的 `create*ToolDefinition` 重建；ls/find/grep 克隆原定义只换 `execute()` | `smoke:ext` 无感元数据一致性断言 |
+| 不新增/不改写 prompt 段 | 只替换原版 `systemPromptOptions` 的 `cwd`/`contextFiles`/`skills` | `smoke:e2e` 场景 6（`<cwd>`/`<project_context>`/`<skills>` 来自 B） |
+| 删掉 A 的 `<docs>`（A 的 pi 路径在 B 不成真） | `before_agent_start` 剥 `<docs>` 后 `systemPrompt` 强制返回 | `smoke:e2e`「`<docs>` section is dropped in remote mode」 |
+| A 的环境变量不外泄 | 只转发 5 个 pi 会话变量 + 显式白名单 | `smoke` 聚合（env 政策）+ `smoke:e2e`（`LEAK=none`） |
+| sshd 注入的 `SSH_CONNECTION`/`SSH_CLIENT`/`SSH_TTY` 不出现 B 上 | 所有远端执行入口先 unset / Remove-Item | `smoke` + `smoke:e2e`（`SSHENV=0`）+ 手工 `env | grep -c ^SSH_` = 0 |
+| 未映射的 `PI_SESSION_FILE` 不泄露 A 路径 | pathMap 未覆盖时丢弃 | `smoke` 聚合 |
+| ssh 客户端 noise 不进工具输出 | `-o LogLevel=ERROR`（host-key warning 压住） | `smoke:config` + 真机 |
+| Windows B 无 CLIXML 残留 | `$ProgressPreference='SilentlyContinue'` 首行 + `stripClixml()` | `smoke:config`（脚本首行顺序断言）+ win11 真机严格用例 |
+| Windows B 消息无 GBK 乱码 | `[Console]::OutputEncoding = UTF8` 首行 | `smoke:config` + win11 真机（missing-cwd 消息） |
+| Windows A 不用会挂死的系统 ssh | `resolveSshProgram` 强制 Git ssh / 清晰报错 | `smoke:config`（win32 分支 + 错误文案） |
+| Windows A 盘符路径解析仍正确映射 | `mapPath` 去盘符匹配 | `smoke:config` |
+| 未开启时完全惰性 | 无 host/flag/命令时不注册任何工具 | `smoke:ext` inert 场景 |
+| 默认工具表不变 | ls/find/grep `defaultActive: false` | `smoke:ext` |
+| 测试不留痕 | 测试结束清远端 scratch + 本地临时目录 | `smoke:file` cleanup / `smoke:ext` cleanup |
+
+---
+
 ## 环境变量政策
 
 - **B 自己的登录环境是权威**：远端命令天然继承 sshd 登录 shell 的环境（`PATH`/`HOME`/`USER`/`LANG`/`TMPDIR`… 都是 B 的）。
@@ -297,13 +326,17 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - 触发：能力探测的 POSIX 探针拿不到 `uname` 时再发 PowerShell 标记探针（`powershell -NoProfile -NonInteractive -EncodedCommand <b64>`）；命中则 `os="Windows"`、`backend="powershell"`。也可 `PI_REMOTE_EXEC_BACKEND` 强制。
 - `-EncodedCommand` 传 base64（UTF-16LE）：整条脚本只有 `[A-Za-z0-9+/=]`，无论登录 shell 是 cmd.exe / PowerShell / Git Bash 都能原样执行，绕开引号与换行地狱。
 - 脚本全用 Windows 自带 .NET API（`[IO.File]::ReadAllBytes/WriteAllBytes`、`[IO.Directory]::…`、`Test-Path -LiteralPath`）；文件字节以 base64 走 stdout/stdin，不受控制台代码页影响。零部署（自带 PowerShell 5.1+）。
-- 真机验收（Windows 11 24H2 / build 26100，GBK 代码页，PS 5.1 + pwsh 7.6.7）：读写字节精确（中文+emoji）、edit、ls、find、pathMap、ENOENT/EISDIR 全过。验收中修了两个真机独有 bug：PowerShell `WriteLine` 的 CRLF 污染 readdir 条目名、.NET `DirectoryNotFoundException` 误报 EACCES 而非 ENOENT。
+- 真机验收（Windows 11 24H2 / build 26100，GBK 代码页，PS 5.1 + pwsh 7.6.7）：读写字节精确（中文+emoji）、edit、ls、find、pathMap、ENOENT/EISDIR 全过；A=Linux→B=win11 全套（file 52 / readonly 22 / profile 14 / ext 109 / e2e 44）全绿。验收中修了一串真机独有 bug：
+  - PowerShell `WriteLine` 的 CRLF 污染 readdir 条目名；
+  - .NET `DirectoryNotFoundException` 误报 EACCES 而非 ENOENT；
+  - **CLIXML 泄露**：PS 5.1 在 stderr 是管道时把 progress 记录序列化成 `#< CLIXML … <Objs>`；必须把 `$ProgressPreference = 'SilentlyContinue'` 放在脚本**第一条语句**（首个 cmdlet 会触发模块自动加载进度，设置晚了就会漏），Node 侧另有 `stripClixml()` 兜底；
+  - **GBK 乱码**：PowerShell 控制台默认代码页是 GBK，我们消息里的 UTF-8 字符（em dash 等）会变 `??`；统一在包装脚本开头设 `[Console]::OutputEncoding = UTF8`。
 
 **命令面（bash 工具）→ Git Bash 自动探测 + PowerShell 包装**
 - 探测：标准安装路径（`$env:ProgramFiles`、`${env:ProgramFiles(x86)}`、`$env:LOCALAPPDATA\Programs`）→ PATH 里的 `bash`，**排除 WSL 启动器** `System32\bash.exe`。
 - 包装：整条命令经 PowerShell `-EncodedCommand` 下发（cmd 登录 shell 完全不碰我们的语法）：
   - 用单引号 PS 字符串字面量保存命令，写入 **UTF-8 临时文件**，再 `& '<bash.exe>' <tmpfile>`。**不走 `-c '<command>'` argv**：Windows PowerShell 5.1 重建原生命令行时不转义内嵌双引号，带 `"` / `$()` 的命令会被截断或吞掉（真机实测发现的坑）；临时文件字节精确、免疫所有引号规则。
-  - 显式传播退出码（`exit $LASTEXITCODE`）；`$ProgressPreference = 'SilentlyContinue'` 压掉 PS 5.1 的 CLIXML 进度噪声；跑完删临时文件。
+  - 显式传播退出码（`exit $LASTEXITCODE`，实测 0/1/2/42 原样直达）；脚本首行设 `$ProgressPreference='SilentlyContinue'` + UTF-8 控制台输出（无 CLIXML、无 GBK 乱码）；跑完删临时文件。
 - B 无任何 POSIX shell 时抛清晰指引错误（装 Git Bash/WSL 或设 `PI_REMOTE_EXEC_SHELL`），不让 cmd.exe 吐乱码。
 - 模型要查 Windows 专属信息，可在 bash 里嵌套 `powershell -Command` / `pwsh -Command`（真机验证过）。
 
@@ -341,16 +374,18 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 - **`last` / `w` / `/var/log/auth.log` 必然穿帮（不可修）**：sshd 会把我们的登录（A 的 IP）写进 B 的 utmp/auth 日志，这是 sshd 的行为，不是脚本能剥离的。接受「真执行」就必须接受这一点。
 - **prompt templates 不远端化**：模板不在 system prompt 里（由用户输入 `/模板名` 展开），`before_agent_start` 接缝够不到；pi 也没给模板提供 Operations 接缝。要远端化就得改 pi 的资源加载（interface 层），超出「不侵入 pi」红线。模板属 A 的用户配置（与 MCP 同类），留在 A。
 - **残留的小瑕疵**：工具错误文案仍带 `pi-remote-exec:` 前缀（仅失败时出现，换取可读性/可操作提示）。
+- **Windows A 只支持 Git for Windows 的 ssh**：系统自带 `System32\OpenSSH\ssh.exe` 在 stdout 接管道时挂死（实测只吐第一段、进程不退出）。装 Git for Windows 即可；或用 `PI_REMOTE_EXEC_SSH_BIN` 指定别的可用 ssh（如 WSL 的）。不装 Git 又没设 `PI_REMOTE_EXEC_SSH_BIN` 时会立刻抛出清晰错误，不会静默卡住。
+- **adb 车道无连接复用**：`adb -s <serial> shell <script>` 每次调用开一次 adb 连接（adbd 自身处理连接，没有 ControlMaster）；`grep` 仍需设备上有 `rg`；图像嗅探在没有 `head -c` 的旧 toolbox 上回落 `dd bs=1 count=N`。
 - 数据面脚本与能力探测都已改为显式 `sh -c '<script>'` 执行（不再依赖 B 的登录 shell 方言：zsh 不做未引号变量自切分、未匹配 glob 默认 nomatch 报错、fish/csh 根本无 POSIX 语法等）；因此在 macOS(zsh)、Termux 等环境下稳定。命令面（bash 工具）仍按解析到的 shell / 登录 shell 执行；非 POSIX 登录 shell（fish/csh）下若没装 bash，命令会落到该登录 shell 方言——文件工具不受影响。
 
 **TODO（暂不做 / 小项）**
 
 - [x] **A 侧 Windows 代码适配（已做，单测覆盖）**：`controlMasterSocket(config, platform)` 在 `win32` 时默认返回 `null`（Win32 OpenSSH 不支持 mux）；用户 `sshArgs` 显式给了 `ControlMaster`/`ControlPath` 时尊重用户（不再叠加我们的选项）；`buildSshArgs` 同样接受 `platform` 参数；新增 `PI_REMOTE_EXEC_SSH_BIN` 覆盖 ssh 客户端（含 remote-grep 的 ssh 调用）；`mapPath` 补单测 `C:\proj` → `/home/x/proj` 与 `C:\proj` → `D:\work`。smoke:config 新增 9 项。
 - [x] **A 侧 macOS / pi-rust 验收（已做）**：macOS 作为 A（大脑）用 pi-rust 0.13.9 加载本扩展，B = 本 Linux 机（`laptop`，192.168.31.204），7 个工具全部远端执行成功，无痕提示词也生效；顺带修了 pi-rust shim 的两处兼容坑（见上行）。
-- [ ] **A 侧 Windows 真机验收（待有 Windows 主机时做）**：多行/含引号/中文的远端脚本作为单个 argv 经 Node→CreateProcess→ssh.exe 是否原样直达 B（备选：base64 单行传 / stdin）；pi 在 Windows 上的 win32 路径解析 + 错误信息显示 B 侧路径；测试矩阵补 A×B（Windows A → Linux 容器 / Windows B）。验收：Windows A 上 `smoke:readonly` + write/read/bash 冒烟，无 ControlMaster 报错。
+- [x] **A 侧 Windows 真机验收（已做）**：win11（pi-rust 0.13.9）作 A → laptop 作 B：`pi -p "run hostname"` → `ryzen5-5500u`；`smoke:readonly` 22 / `smoke:file` 65 / `smoke:profile` 14 / `smoke:ext` 109 / `smoke:remote-ops` ✓ / `smoke:e2e` 44 全绿。验收中修了 3 个 Windows A 真机 bug：① 系统自带 `System32\OpenSSH\ssh.exe` 在 stdout 管道下挂死 → 强制 Git for Windows 的 ssh（`resolveSshProgram`，缺失报清晰错误）；② pi 在 win32 把 POSIX 路径 `/x` 解析成 `C:\x` 导致 `mapPath` 不匹配 → 去盘符匹配（`d1bc441`）；③ e2e/测试脚本里裸 `ssh` 调用同样会挂 → 统一走 `resolveSshProgram`。
 - [ ] **远端 `powershell` 工具**（可选，暂不做）：若要让 Windows 目标也有原生 PowerShell 语义，需照 pi 源码单独出一层——`createPowerShellToolDefinition` + 远端 `PowerShellOperations`（`PS>` 提示符、snippet/guidelines、`getPowerShellConfig()` 的 pwsh 优先解析、UTF-8 输出前缀、PS 5.1 退出码后缀）。属于**新工具**（改工具表/提示词），非当前「无感=与 A 上 pi 内置一致」口径；当前 Windows 用嵌套 `powershell -Command` 即可。
 - [x] **Git Bash 探测补 `git var GIT_SHELL_PATH`**（覆盖非标准盘符安装）：Windows PowerShell 探针按 pi 同款顺序 ①标准安装路径 → ②`git.exe var GIT_SHELL_PATH` 推导 `<root>\bin\bash.exe` → ③PATH 上 bash（排除 System32 WSL 启动器）；探针脚本 `powershellProbeScript()` 已导出，可在任意 OS 的 pwsh 上单测（smoke 已断言 PIREMOTE_PS_OK / rg= / gitbash=）。能力探测（POSIX 探针）也改走 `runPosixScript`（fish/csh 登录 shell 下也能探测）。
-- [x] **adb transport（已做，真机验证）**：传输层抽象（`remoteCommand`），`transport=adb` 走 `adb -s <serial> shell <script>`，无 ControlMaster/BatchMode；能力探针新增 `head -c` 位，缺时图像嗅探回落 `dd bs=1 count=N`。真机（redmi，`192.168.31.124:5555`，root adbd）：readonly 22 / file 52 / profile 14 / e2e 42 全绿。
+- [x] **adb transport（已做，真机验证）**：传输层抽象（`remoteCommand`），`transport=adb` 走 `adb -s <serial> shell <script>`，无 ControlMaster/BatchMode；能力探针新增 `head -c` 位，缺时图像嗅探回落 `dd bs=1 count=N`。真机（redmi，`192.168.31.124:5555`，root adbd）：readonly 22 / file 52 / profile 14 / ext 109 / e2e 44 全绿。
 - [ ] **持久 helper 协议**（可选长线）：进一步提速、获得真 errno、在远程侧原生管进程树。
 - [ ] **真机 B 验收**：物理第二台机器（当前用容器 / 本机 sshd 代 B）；WSL 发行版场景（当前 B 机 WSL 无发行版）。
 
@@ -395,11 +430,19 @@ bash test/musl-suite.sh 2222   # 起 alpine:3.20 容器 → 跑全量（有 bash
 ```
 
 - **任意 SSH 目标都能跑**：`smoke:file` / `smoke:readonly` / `smoke:*` 第一个参数是 ssh 目标，第二个是端口（如 `node test/smoke-file-ops.ts redmi-phone`）。Android/Termux 没有 `/tmp` 时用 `PIREMOTE_TEST_REMOTE_DIR=$HOME/pire-smoke node test/smoke-file-ops.ts redmi-phone` 指定远端 scratch 目录；远端无 `rg` 时 grep 测试自动 skip 并计数。`smoke:readonly` 后端无关：POSIX 与 Windows 目标都自动选路径（`/etc/hosts` vs `C:/Windows/…`）；Windows 目标无 POSIX shell 时 bash 段自动 skip；本地可用 `PIREMOTE_TEST_BACKEND=powershell PIREMOTE_TEST_PWSH=<pwsh>` 模拟 PowerShell 车道（已在 Linux pwsh 上验过 22 项）。`smoke:file` 也做了 Windows 目标适配：EACCES/symlink 段按 `caps` 跳过、CRLF/路径断言走后端无关的 read ops、清理用 PowerShell（Windows 目标请设 `PIREMOTE_TEST_REMOTE_DIR=C:/Users/<you>/pire-smoke`）。`smoke:profile` 同样后端无关：fixture 直接经扩展 write ops 上传（不依赖 B 有 tar/heredoc；POSIX 取 `$TMPDIR`→`/tmp`→`$HOME`，Windows 取 `%TEMP%`），路径断言归一化分隔符。
+- **adb / 传输覆盖**：所有 smoke 测试都接受 `PIREMOTE_TEST_TRANSPORT=adb PIREMOTE_TEST_ADB_SERIAL=<serial>`（adb 车道真机验证过 redmi）；`PIREMOTE_TEST_REMOTE_DIR` 指定远端 scratch（Windows 用 `C:/Users/<you>/pire-*`，Termux/adb 用可写目录）。`PIREMOTE_TEST_PROFILE=1` 让 e2e 走档案文件（`transport=adb`）而非 env 激活。`PIREMOTE_TEST_PWSH` 用本地 pwsh 模拟 Windows PowerShell 车道。
 - **`test/musl-suite.sh`** 沉淀了 alpine 容器验收：自动拉镜像、装 openssh/bash/ripgrep、用 `docker exec -i` 注公钥、起 sshd、等就绪、跑全套（含卸掉 bash 的 ash 回退），最后删容器。
 
-`test/integration-pi-e2e.ts` 的远端 scratch 目录默认 `/tmp/pi-e2e-work`，可用 `PIREMOTE_TEST_REMOTE_DIR` 覆盖（Termux 等根文件系统只读的目标）。它会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 6 个场景：① `bash` / `write` / `read`（含 env 不透传断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的；断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
+`test/integration-pi-e2e.ts` 的远端 scratch 目录默认 `/tmp/pi-e2e-work`，可用 `PIREMOTE_TEST_REMOTE_DIR` 覆盖（Termux 等根文件系统只读的目标；Windows 目标用 `C:/Users/<you>/pi-e2e-work`）。测试按目标能力自动适配（探测一次 caps）：Windows B 的 shadow 校验走 PowerShell（`[IO.File]`）、Windows A 的 ssh 调用走 `resolveSshProgram` 的 Git ssh。它会起一个 mock OpenAI 兼容服务，让真实 `pi --print` 进程按 mock 模型发出的 tool call 执行 6 个场景：① `bash` / `write` / `read`（含 env 不透传、`SSHENV=0` 断言）；② `--tools +codemode` 下由 codemode 脚本调用 `tools.write` / `tools.read` / `tools.bash`；③ 扩展按用户方式装进 `<agent-dir>/extensions/pi-remote-exec/`（manifest + `src/`），**不传 `-e`** 靠自动发现加载；④ `--remote-exec <host>` CLI flag；⑤ RPC 模式 `/remote-exec on` 运行时切换（含 PI_MODEL/PI_PROVIDER 转发断言）；⑥ 无痕提示词——prompt 里 `<cwd>`/`<project_context>`/`<skills>` 全部是 B 的、`<docs>` 已删；断言工具结果里带回 B 的 hostname 与命令输出，并用 ssh 影子校验 B 上文件确实被写入。
 
-**最近一次回归**（HEAD `8321e29`）：typecheck ✓；`smoke` 聚合 ✓；file 65（localhost POSIX + pwsh 模拟）/ 63（musl 容器）/ 55（Termux）/ 65（macOS）/ 63（redmi-debian）/ 53（huawei-debian3、meilan-phone1）；readonly 22；config 78；ssh-config 20；profile 14（含 macOS zsh）；ext 105；e2e 41（localhost JS pi）/ 42（musl 容器有 bash + 无 bash 两轮、redmi-debian、huawei-debian3、meilan-phone1、macOS pi-rust、Termux 需 `PIREMOTE_TEST_REMOTE_DIR`）。**MCP 已从本扩展拆除**（设计决定：MCP 一律用 A 本地的）。
+**最近一次回归**（HEAD `5e9655f`，四方向矩阵）：
+- A=Linux → B=laptop：smoke ✓ / config 102 / ssh-config 20 / profile 14 / readonly 22 / ext 109 / file 65 / e2e 43（B=A 时少一项 A 技能泄漏断言）。
+- A=Linux → B=win11（Windows B）：remote-ops ✓ / readonly 22 / profile 14 / file 52 / ext 109 / e2e 44；手工严格用例（unicode/quotes/multiline、退出码 0/1/2/42、stdout+stderr、无 CLIXML、GBK 乱码、中文+空格文件名全工具、大文件、ENOENT B 路径）全过。
+- A=win11（pi-rust 0.13.9）→ B=laptop：remote-ops ✓ / readonly 22 / profile 14 / ext 109 / file 65 / e2e 44。
+- A=Linux → B=adb（redmi）：remote-ops ✓ / readonly 22 / file 52 / profile 14 / ext 109 / e2e 44。
+- musl 容器（有 bash + 无 bash 两轮）：readonly 22 / smoke ✓ / file 63 / profile 14 / ext 109 / e2e 42。
+- 其他真机：macOS（pi-rust 0.13.9）全套绿；Termux（huawei-phone3）file 55 / e2e 42；redmi-debian / huawei-debian3 / meilan-phone1。
+- **MCP 已从本扩展拆除**（设计决定：MCP 一律用 A 本地的）。
 
 ---
 
