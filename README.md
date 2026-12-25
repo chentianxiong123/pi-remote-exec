@@ -28,6 +28,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 - [musl / 精简镜像](#musl--精简镜像)
 - [连接复用与中止](#连接复用与中止)
 - [已知边界与 TODO](#已知边界与-todo)
+- [Windows 已知问题与踩坑记录](docs/windows-known-issues.md)
 - [里程碑](#里程碑)
 - [开发与测试](#开发与测试)
 
@@ -364,6 +365,8 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 ## 已知边界与 TODO
 
 **已知边界**
+
+> Windows 专项踩坑与上游问题（ConPTY 鼠标滚轮失效、Windows 自带 ssh.exe 在 Node spawn 下挂死 issue #2527、system 主题丢卡片背景、PS 编码/CLIXML 等）见 [docs/windows-known-issues.md](docs/windows-known-issues.md)。
 
 - **Windows 远端孤儿进程**（OpenSSH-for-Windows 限制，未修）：连接断开/中止后，win11 的 sshd 不回收进程树（实测 `cmd→powershell→bash→find` 链在连接死后存活 35+ 分钟）。本端已做到极限（杀 ssh + 拆 master），远程树只有 Windows 侧能杀。缓解：中止后 `tasklist` 检查；根治等持久 helper。POSIX 远端无此问题（sshd 断连即杀）。
 - **`find` 的实现**：通过 `createRemoteFindOperations` 的 `glob`（远端遍历 + 本地 glob 匹配）实现，不依赖远端 fd；但工具定义不再把 operations 传给 pi 的工厂（原因见下条 pi-rust 兼容），而是克隆 pi 原定义只覆盖 `execute()`。与本地 fd 不同：不解析 `.gitignore`（工具在自定义 glob 路径下只传固定 ignore），结果顺序为远端遍历顺序。POSIX 下无读权限的子目录会被跳过（同 fd 行为）；目录本身不存在/无权限分别报 ENOENT/EACCES。
