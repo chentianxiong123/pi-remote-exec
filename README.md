@@ -239,6 +239,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [transport=ssh os=Wi
 | `PI_REMOTE_EXEC_HOST` | SSH 目标：`user@host` 或 ssh config 别名 | `dev@192.168.1.50` |
 | `PI_REMOTE_EXEC_SSH_ARGS` | 追加的 ssh 参数（支持引号与反斜杠转义） | `-i "/my keys/id" -o "ProxyCommand=ssh -W %h:%p jump"` |
 | `PI_REMOTE_EXEC_PATH_MAP` | A/B 路径前缀映射（cwd **和文件路径**；`/` 与 `\` 混用自动规范化） | `/home/a=/home/dev,/data=/mnt/data` |
+| `PI_REMOTE_EXEC_REMOTE_CWD` | 一次性指定 B 的工作目录（覆盖档案的 `remoteCwd`；映射会话 cwd → 它） | `C:/Users/a1/pire-work` |
 | `PI_REMOTE_EXEC_SHELL` | 远端命令面 shell；`login` = 强制登录 shell（关自动探测）；空 = 自动（bash / Git Bash） | `bash` |
 | `PI_REMOTE_EXEC_BACKEND` | 数据面后端：`auto`（默认探测）\|`posix`\|`powershell` | `powershell` |
 | `PI_REMOTE_EXEC_POWERSHELL` | 数据面 PowerShell 可执行名/路径（默认 `powershell`） | `pwsh` |

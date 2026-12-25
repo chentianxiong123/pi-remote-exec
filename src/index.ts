@@ -188,8 +188,8 @@ export default function (pi: ExtensionAPI) {
 		}
 		const opts = applyHostConfig(loadOptions(process.env), hostCfg.entry);
 		// remoteCwd: map the session cwd onto B's workspace directory (beats pass-through; mapPath is
-		// first-match-wins, so this entry goes first).
-		const remoteCwd = hostCfg.entry?.remoteCwd?.trim();
+		// first-match-wins, so this entry goes first). One-liner override: PI_REMOTE_EXEC_REMOTE_CWD.
+		const remoteCwd = process.env.PI_REMOTE_EXEC_REMOTE_CWD?.trim() || hostCfg.entry?.remoteCwd?.trim();
 		if (remoteCwd) {
 			const sessionCwd = ctx?.cwd || process.cwd();
 			opts.pathMap = [[sessionCwd, remoteCwd], ...(opts.pathMap ?? [])];

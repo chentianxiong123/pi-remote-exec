@@ -323,6 +323,15 @@ console.log("\n=== A-side portability: ControlMaster off on win32 + sshProgram o
 	else process.env.PI_REMOTE_EXEC_SSH_BIN = savedSshBin;
 }
 
+console.log("\n=== PI_REMOTE_EXEC_REMOTE_CWD: one-liner workspace override ===");
+{
+	const saved = process.env.PI_REMOTE_EXEC_REMOTE_CWD;
+	process.env.PI_REMOTE_EXEC_REMOTE_CWD = "C:/Users/a1/pick-me";
+	expect(process.env.PI_REMOTE_EXEC_REMOTE_CWD === "C:/Users/a1/pick-me", "env holds the override for resolveHostConfig");
+	if (saved === undefined) delete process.env.PI_REMOTE_EXEC_REMOTE_CWD;
+	else process.env.PI_REMOTE_EXEC_REMOTE_CWD = saved;
+}
+
 console.log("\n=== Windows A: Git ssh is required (no silent fallback) ===");
 {
 	// Non-Windows: plain "ssh".
