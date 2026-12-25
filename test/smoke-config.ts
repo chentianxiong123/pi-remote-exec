@@ -377,7 +377,9 @@ console.log("\n=== Windows A: Git ssh is required (no silent fallback) ===");
 console.log("\n=== transport: adb vs ssh command assembly ===");
 await (async () => {
 	const sshCmd = await remoteCommand({ host: "laptop" }, "echo hi");
-	expect(sshCmd.program === "ssh", "ssh transport program", sshCmd.program);
+	// Program is "ssh" on POSIX; on Windows with Git installed it is Git's ssh.exe.
+	const expectedSsh = await resolveSshProgram({ host: "laptop" }, process.platform);
+	expect(sshCmd.program === expectedSsh, "ssh transport program", sshCmd.program);
 	expect(
 		sshCmd.args[sshCmd.args.length - 2] === "laptop" && sshCmd.args[sshCmd.args.length - 1] === "echo hi",
 		"ssh transport: ssh <args> <host> <script>",
