@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, parseRemoteTarget, saveHostConfigEntry, shellSplit } from "../src/config.ts";
+import { existsSync } from "node:fs";
 import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, mapPath, missingCwdMessage, remoteCommand, resolveSshProgram, sshProgram, stripClixml } from "../src/remote-ops.ts";
 
 let passed = 0;
@@ -347,20 +348,28 @@ console.log("\n=== Windows A: Git ssh is required (no silent fallback) ===");
 {
 	// Non-Windows: plain "ssh".
 	expect((await resolveSshProgram({ host: "h" }, "linux")) === "ssh", "linux uses ssh from PATH");
-	// Win32 without Git (this machine has no C:\Program Files\Git): clear actionable
-	// error, never the hanging System32 ssh. On a real Windows A with Git installed
-	// the standard-path branch is exercised by the real-machine acceptance.
-	let threw = "";
-	try {
-		await resolveSshProgram({ host: "h" }, "win32");
-	} catch (e) {
-		threw = String((e as Error).message);
+	// Win32: with Git installed (e.g. windows-latest CI runner) picks Git's ssh;
+	// without Git (e.g. this Linux machine) throws a clear actionable error and never
+	// falls back to the hanging System32 OpenSSH.
+	const gitSshPresent =
+		existsSync("C:\\Program Files\\Git\\usr\\bin\\ssh.exe") ||
+		existsSync("C:\\Program Files (x86)\\Git\\usr\\bin\\ssh.exe");
+	if (gitSshPresent) {
+		const resolved = await resolveSshProgram({ host: "h" }, "win32");
+		expect(resolved.toLowerCase().endsWith("git\\usr\\bin\\ssh.exe"), "win32 with Git picks Git ssh", resolved);
+	} else {
+		let threw = "";
+		try {
+			await resolveSshProgram({ host: "h" }, "win32");
+		} catch (e) {
+			threw = String((e as Error).message);
+		}
+		expect(
+			threw.includes("requires Git for Windows") && threw.includes("PI_REMOTE_EXEC_SSH_BIN"),
+			"win32 without Git throws an actionable error",
+			threw,
+		);
 	}
-	expect(
-		threw.includes("requires Git for Windows") && threw.includes("PI_REMOTE_EXEC_SSH_BIN"),
-		"win32 without Git throws an actionable error",
-		threw,
-	);
 	// adb transport never touches ssh.
 	expect((await resolveSshProgram({ host: "h", transport: "adb" }, "win32")) === "adb", "adb ignores ssh resolution");
 }

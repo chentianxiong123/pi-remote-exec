@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run smoke:config
+      - run: npm run smoke:ssh-config
+      - name: Pack tarball
+        run: npm pack
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME:-v$(node -p "require('./package.json').version")}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" pi-remote-exec-*.tgz --clobber
+          else
+            gh release create "$TAG" pi-remote-exec-*.tgz \
+              --title "pi-remote-exec $TAG" \
+              --generate-notes
+          fi
+      - name: Publish to npm (only when NPM_TOKEN secret is configured)
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "NPM_TOKEN not set — skipping npm publish (GitHub Release + git tag is enough)."
+            exit 0
+          fi
+          echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" > ~/.npmrc
+          npm publish --access public

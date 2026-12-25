@@ -1,10 +1,9 @@
 {
   "name": "pi-remote-exec",
-  "version": "0.1.0",
-  "description": "让 pi 的内置工具在远端真实执行，agent 完全无感：schema/execute 逻辑留本地，底层 I/O 落到远端机器。",
+  "version": "1.0.0",
+  "description": "让 pi 的内置工具（bash/read/write/edit/ls/find/grep）在远端机器上真实执行，agent 完全无感；支持 ssh / adb、POSIX / PowerShell 双后端、无痕提示词。",
   "type": "module",
   "license": "MIT",
-  "private": true,
   "keywords": [
     "pi",
     "pi-coding-agent",
@@ -27,7 +26,9 @@
     "smoke:readonly": "node test/smoke-readonly.ts",
     "smoke:ext": "node test/smoke-extension.ts",
     "smoke:e2e": "node test/integration-pi-e2e.ts",
-    "load": "pi -e ./src/index.ts"
+    "load": "pi -e ./src/index.ts",
+    "test:unit": "npm run typecheck && npm run smoke:config && npm run smoke:ssh-config",
+    "test:integration": "bash test/musl-suite.sh 2222"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -38,5 +39,19 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "typescript": "^5.9.3"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shennian-playground/pi-remote-exec.git"
+  },
+  "homepage": "https://github.com/shennian-playground/pi-remote-exec#readme",
+  "bugs": {
+    "url": "https://github.com/shennian-playground/pi-remote-exec/issues"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "docs",
+    "LICENSE"
+  ]
 }

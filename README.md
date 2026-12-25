@@ -1,6 +1,11 @@
 # pi-remote-exec
 
+[![CI](https://github.com/shennian-playground/pi-remote-exec/actions/workflows/ci.yml/badge.svg)](https://github.com/shennian-playground/pi-remote-exec/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > **大脑在本地，手脚在远端。** 让 pi 的内置工具真实地跑在另一台机器上，而 agent 全程无感。
+
+**pi-remote-exec** 是 [pi](https://github.com/earendil-works/pi)（以及 pi-rust）的扩展：会话、模型、上下文留在本机 A，`bash` / `read` / `write` / `edit`（可选 `ls` / `find` / `grep`）的真实执行落到远端机器 B——工具 schema、prompt、TUI 渲染器与 pi 内置逐字节一致，agent 不知道自己不在本机。
 
 pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `write` / `edit`（以及可选启用 `ls` / `find` / `grep`）的**真实执行**落到远端机器：真实的 fork/exec、真实的文件系统、真实的网络。
 
@@ -14,6 +19,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 
 - [功能一览](#功能一览)
 - [怎么做到「agent 无感」](#怎么做到agent-无感)
+- [安装与分发](#安装与分发)
 - [快速开始](#快速开始)
 - [目标管理器：一个词切换机器](#目标管理器一个词切换机器)
 - [适配矩阵（每台 B 自动适配，零配置）](#适配矩阵每台-b-自动适配零配置)
@@ -43,7 +49,7 @@ pi 的会话、模型、上下文和 UI 留在本地；但 `bash` / `read` / `wr
 | **agent 无感** | 用 pi 官方 Operations 接缝重建内置工具（同名覆盖）；schema / prompt / guidelines / renderer 逐字节一致；prompt 的 cwd/AGENTS.md/skills 从 B 拉取 |
 | **零部署** | B 只需跑着 `sshd`：POSIX userland（Linux/macOS/BSD/Alpine…）或 Windows 自带 PowerShell；**不装 daemon / 运行时 / helper**（`grep` 需 B 上有 `rg`） |
 | **自动适配** | 能力探测自动选后端（POSIX / PowerShell）与命令 shell（bash / Git Bash / 登录 shell）；每台机器独立探测，全局 env 只在需要覆盖时才设 |
-| **跨平台** | B：Linux / macOS / Alpine(musl) / Windows 11（PowerShell + Git Bash）/ Android（adb，无需 sshd）；A：Linux / macOS / Windows 11（pi-rust 0.13.9 真机验收）——见[适配矩阵](#适配矩阵每台-b-自动适配零配置) |
+| **跨平台** | B：Linux / macOS / Alpine(musl) / Windows 11（PowerShell + Git Bash）/ Android（adb，无需 sshd）；A：Linux / macOS / Windows 11（pi-rust 0.13.9–0.13.11 真机验收）——见[适配矩阵](#适配矩阵每台-b-自动适配零配置) |
 | **目标管理器** | ssh config 别名 = 传输层地址本；扩展档案（`~/.pi/pi-remote-exec/config.json`）= 行为层（工作目录/后端/shell/路径映射）；日常一个词 `pi --remote-exec win11` |
 | **无痕提示词** | 只替换 pi 原版 prompt builder 的机器派生输入（`cwd` / `contextFiles` / `skills`），不新增 section、不改措辞 |
 | **MCP 用本地的** | MCP 服务器一律来自 **A** 的 `~/.pi/agent/mcp.json`（pi 原样加载）；B 的 `mcp.json` 不接管、不包装 | 
@@ -114,14 +120,50 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 
 有 POSIX userland（Linux/macOS/Alpine…）就用 POSIX 原语；Windows 用自带的 PowerShell；`grep` 另需 B 上有 `rg`（ripgrep 单文件二进制）。
 
-**装扩展**（几种形式都支持）：
+---
+
+## 安装与分发
+
+**推荐：直接从 git tag 安装（pi 原生包管理）**
+
+```bash
+pi install git:github.com/shennian-playground/pi-remote-exec@v1.0.0
+# 之后可用 pi 包管理开关： pi config / pi list / pi update
+```
+
+**从 Release tarball 安装**
+
+到 [Releases](https://github.com/shennian-playground/pi-remote-exec/releases) 下载 `pi-remote-exec-1.0.0.tgz`：
+
+```bash
+pi install ./pi-remote-exec-1.0.0.tgz
+```
+
+**npm（可选，发布后）**
+
+```bash
+pi install npm:pi-remote-exec@1.0.0
+```
+
+**手动安装**（不经过包管理；几种位置都支持）：
 
 | 形式 | 说明 |
 |---|---|
 | 全局自动发现 | 把 `package.json` + `src/` 放进 `~/.pi/agent/extensions/pi-remote-exec/`（`package.json` 的 `pi.extensions` manifest） |
 | 项目本地 | `.pi/extensions/pi-remote-exec/`（只在该项目生效） |
 | 单次加载 | `pi -e /path/to/pi-remote-exec/src/index.ts`（不改任何配置） |
-| 包安装 | `pi install ./pi-remote-exec`（或 git/npm 源），`pi config` 里按包开关 |
+| 本地包安装 | `pi install ./pi-remote-exec`（克隆后的本地目录） |
+
+**版本与发布流程（维护者）**
+
+- 版本号遵循 `vMAJOR.MINOR.PATCH`（如 `v1.0.0`），与 `package.json` 同步。
+- `git tag v1.0.0 && git push origin v1.0.0` 触发 `.github/workflows/release.yml`：跑 typecheck + 单元测试 → `npm pack` 生成 `pi-remote-exec-1.0.0.tgz` → 自动创建 GitHub Release 并附上 tarball。
+- 若仓库 Secrets 里配置了 `NPM_TOKEN`，同一 workflow 会额外执行 `npm publish --access public`；没配则跳过（git tag + GitHub Release 已足够分发）。
+- **CI**（`.github/workflows/ci.yml`，push main / PR 触发）：
+  - `unit`：Ubuntu Node 22/24 + Windows Node 24，跑 `typecheck` + `smoke:config` + `smoke:ssh-config`（纯单测，无需 SSH；含 Windows 路径/ssh/CLIXML 守卫断言）。
+  - `integration`：起 `alpine:3.20` 容器跑完整 `test/musl-suite.sh`（有 bash + 卸掉 bash 的 busybox ash 两轮，覆盖 smoke:readonly / remote-ops / file / profile / extension / e2e）。
+
+---
 
 **开启远程执行**（默认惰性，任选其一，按会话生效）：
 
@@ -425,6 +467,8 @@ Windows 的 OpenSSH 默认登录 shell 是 cmd/PowerShell，没有 POSIX userlan
 
 ```bash
 npm install          # 仅装 typescript / @types/node（运行期零依赖）
+npm run test:unit    # typecheck + smoke:config + smoke:ssh-config（纯单测，无需 SSH）
+npm run test:integration  # bash test/musl-suite.sh 2222（需要 docker + 已装 pi；起容器跑全量两轮）
 npm run typecheck    # tsc --noEmit
 npm run smoke        # bash 工具远端冒烟（含 abort / ControlMaster 关闭 / PS-wrapped 引号回归）
 npm run smoke:config # 纯单元：env 解析、档案、命令面脚本构建器（无需 SSH）
