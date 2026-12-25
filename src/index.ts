@@ -41,6 +41,7 @@ import {
 import {
 	applyHostConfig,
 	hostConfigPath,
+	parseRemoteTarget,
 	loadAllHostConfigs,
 	loadConfig,
 	loadHostConfig,
@@ -169,7 +170,12 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerFlag("remote-exec", {
-		description: "Start with pi-remote-exec active for this SSH host (e.g. user@host)",
+		description: "Start with pi-remote-exec active for this host: <host> or <host>=<workspace> or \"<host> <workspace>\"",
+		type: "string",
+		default: "",
+	});
+	pi.registerFlag("remote-cwd", {
+		description: "Remote workspace directory for --remote-exec (maps the session cwd onto it)",
 		type: "string",
 		default: "",
 	});
@@ -181,6 +187,7 @@ export default function (pi: ExtensionAPI) {
 		host: string,
 		ctx: any,
 		extraSshArgs?: string[],
+		remoteCwdOverride?: string,
 	): { config: RemoteExecConfig; shellSource?: "host-config" | "env" } => {
 		const hostCfg = loadHostConfig(host, process.env);
 		if (hostCfg.error) {
@@ -188,8 +195,12 @@ export default function (pi: ExtensionAPI) {
 		}
 		const opts = applyHostConfig(loadOptions(process.env), hostCfg.entry);
 		// remoteCwd: map the session cwd onto B's workspace directory (beats pass-through; mapPath is
-		// first-match-wins, so this entry goes first). One-liner override: PI_REMOTE_EXEC_REMOTE_CWD.
-		const remoteCwd = process.env.PI_REMOTE_EXEC_REMOTE_CWD?.trim() || hostCfg.entry?.remoteCwd?.trim();
+		// first-match-wins, so this entry goes first). Precedence: CLI (--remote-exec host=path /
+		// --remote-cwd) > env PI_REMOTE_EXEC_REMOTE_CWD > profile remoteCwd.
+		const remoteCwd =
+			remoteCwdOverride?.trim() ||
+			process.env.PI_REMOTE_EXEC_REMOTE_CWD?.trim() ||
+			hostCfg.entry?.remoteCwd?.trim();
 		if (remoteCwd) {
 			const sessionCwd = ctx?.cwd || process.cwd();
 			opts.pathMap = [[sessionCwd, remoteCwd], ...(opts.pathMap ?? [])];
@@ -358,11 +369,15 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		// Manual activation only: nothing is remote unless a flag or env var asks for it.
-		const flagHost = typeof pi.getFlag === "function" ? pi.getFlag("remote-exec") : undefined;
+		const flagVal = typeof pi.getFlag === "function" ? pi.getFlag("remote-exec") : undefined;
+		const cwdFlag = typeof pi.getFlag === "function" ? pi.getFlag("remote-cwd") : undefined;
 		const envCfg = loadConfig(process.env);
-		const host = typeof flagHost === "string" && flagHost.trim() ? flagHost.trim() : envCfg?.host;
+		const parsed = typeof flagVal === "string" && flagVal.trim() ? parseRemoteTarget(flagVal) : undefined;
+		const host = parsed?.host || envCfg?.host;
 		if (!host) return; // inert by default — use /remote-exec on, --remote-exec, or PI_REMOTE_EXEC_HOST
-		const { config, shellSource } = resolveHostConfig(host, ctx);
+		const remoteCwdOverride =
+			parsed?.remoteCwd || (typeof cwdFlag === "string" && cwdFlag.trim() ? cwdFlag.trim() : undefined);
+		const { config, shellSource } = resolveHostConfig(host, ctx, undefined, remoteCwdOverride);
 		activeShellSource = shellSource;
 		await activate(config, ctx?.cwd || process.cwd(), ctx);
 	});

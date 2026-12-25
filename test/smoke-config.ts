@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, saveHostConfigEntry, shellSplit } from "../src/config.ts";
+import { applyHostConfig, loadConfig, loadHostConfig, loadOptions, parseProfilePatch, parseRemoteTarget, saveHostConfigEntry, shellSplit } from "../src/config.ts";
 import { buildRemoteBashScript, buildSshArgs, controlMasterSocket, mapPath, missingCwdMessage, remoteCommand, resolveSshProgram, sshProgram, stripClixml } from "../src/remote-ops.ts";
 
 let passed = 0;
@@ -321,6 +321,17 @@ console.log("\n=== A-side portability: ControlMaster off on win32 + sshProgram o
 	expect(sshProgram() === "/custom/ssh.exe", "PI_REMOTE_EXEC_SSH_BIN overrides the client", sshProgram());
 	if (savedSshBin === undefined) delete process.env.PI_REMOTE_EXEC_SSH_BIN;
 	else process.env.PI_REMOTE_EXEC_SSH_BIN = savedSshBin;
+}
+
+console.log("\n=== parseRemoteTarget: --remote-exec value forms ===");
+{
+	expect(JSON.stringify(parseRemoteTarget("win11")) === JSON.stringify({ host: "win11" }), "host only");
+	expect(JSON.stringify(parseRemoteTarget("win11=C:/Users/a1/pire-work")) === JSON.stringify({ host: "win11", remoteCwd: "C:/Users/a1/pire-work" }), "host=path");
+	expect(JSON.stringify(parseRemoteTarget("win11:C:/Users/a1/pire-work")) === JSON.stringify({ host: "win11", remoteCwd: "C:/Users/a1/pire-work" }), "host:path");
+	expect(JSON.stringify(parseRemoteTarget("laptop:/home/a1")) === JSON.stringify({ host: "laptop", remoteCwd: "/home/a1" }), "host:/posix-path");
+	expect(JSON.stringify(parseRemoteTarget("win11 C:/Users/a1/pire-work")) === JSON.stringify({ host: "win11", remoteCwd: "C:/Users/a1/pire-work" }), "quoted host path");
+	expect(JSON.stringify(parseRemoteTarget("192.168.31.124:5555")) === JSON.stringify({ host: "192.168.31.124:5555" }), "adb serial not split on colon");
+	expect(JSON.stringify(parseRemoteTarget("")) === JSON.stringify({ host: "" }), "empty value");
 }
 
 console.log("\n=== PI_REMOTE_EXEC_REMOTE_CWD: one-liner workspace override ===");

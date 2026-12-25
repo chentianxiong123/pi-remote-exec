@@ -130,6 +130,29 @@ export function loadOptions(env: NodeJS.ProcessEnv): RemoteExecOptions {
 	};
 }
 
+/**
+ * Parse a `--remote-exec` value into host + optional workspace path:
+ *   "host"                  → host only (profile remoteCwd / pathMap applies)
+ *   "host=path"             → host + remoteCwd
+ *   "host:path"             → host + remoteCwd (suffix must look like a path; adb serials stay intact)
+ *   "host path" (quoted)    → host + remoteCwd
+ */
+export function parseRemoteTarget(raw: string): { host: string; remoteCwd?: string } {
+	const t = raw.trim();
+	if (!t) return { host: "" };
+	const sp = t.indexOf(" ");
+	if (sp > 0) {
+		const host = t.slice(0, sp).trim();
+		const cwd = t.slice(sp + 1).trim();
+		return { host, remoteCwd: cwd || undefined };
+	}
+	const eq = t.indexOf("=");
+	if (eq > 0) return { host: t.slice(0, eq).trim(), remoteCwd: t.slice(eq + 1).trim() || undefined };
+	const m = /^([^:]+):((?:[A-Za-z]:)?[\\/].*)$/.exec(t);
+	if (m) return { host: m[1].trim(), remoteCwd: m[2].trim() };
+	return { host: t };
+}
+
 /** Parse full configuration from environment variables. Returns null when no host is configured. */
 export function loadConfig(env: NodeJS.ProcessEnv): RemoteExecConfig | null {
 	const host = env.PI_REMOTE_EXEC_HOST?.trim();

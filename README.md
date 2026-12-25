@@ -127,6 +127,9 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 ```bash
 # 日常：一个词（ssh config 别名直接当目标）
 pi --remote-exec win11
+pi --remote-exec win11=C:/Users/a1/pire-work    # 同时指定 B 的工作区目录
+pi --remote-exec "win11 C:/Users/a1/pire-work"  # 等价写法（带空格的引号形式）
+pi --remote-exec win11 --remote-cwd C:/Users/a1/pire-work   # 等价写法（独立 flag）
 pi --remote-exec win11 -c              # 续该目标的会话
 
 # 会话内随时开关
@@ -240,6 +243,7 @@ pi-remote-exec: bash/read/write/edit/ls/find/grep → win11 [transport=ssh os=Wi
 | `PI_REMOTE_EXEC_SSH_ARGS` | 追加的 ssh 参数（支持引号与反斜杠转义） | `-i "/my keys/id" -o "ProxyCommand=ssh -W %h:%p jump"` |
 | `PI_REMOTE_EXEC_PATH_MAP` | A/B 路径前缀映射（cwd **和文件路径**；`/` 与 `\` 混用自动规范化） | `/home/a=/home/dev,/data=/mnt/data` |
 | `PI_REMOTE_EXEC_REMOTE_CWD` | 一次性指定 B 的工作目录（覆盖档案的 `remoteCwd`；映射会话 cwd → 它） | `C:/Users/a1/pire-work` |
+| `--remote-exec` 值 | `host`、`host=工作区`、`host:工作区`、`"host 工作区"`；另有独立 `--remote-cwd <路径>` | `--remote-exec win11=C:/Users/a1/pire-work` |
 | `PI_REMOTE_EXEC_SHELL` | 远端命令面 shell；`login` = 强制登录 shell（关自动探测）；空 = 自动（bash / Git Bash） | `bash` |
 | `PI_REMOTE_EXEC_BACKEND` | 数据面后端：`auto`（默认探测）\|`posix`\|`powershell` | `powershell` |
 | `PI_REMOTE_EXEC_POWERSHELL` | 数据面 PowerShell 可执行名/路径（默认 `powershell`） | `pwsh` |
