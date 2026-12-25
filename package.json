@@ -43,11 +43,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/shennian-playground/pi-remote-exec.git"
+    "url": "git+https://github.com/chentianxiong123/pi-remote-exec.git"
   },
-  "homepage": "https://github.com/shennian-playground/pi-remote-exec#readme",
+  "homepage": "https://github.com/chentianxiong123/pi-remote-exec#readme",
   "bugs": {
-    "url": "https://github.com/shennian-playground/pi-remote-exec/issues"
+    "url": "https://github.com/chentianxiong123/pi-remote-exec/issues"
   },
   "files": [
     "src",

@@ -1,6 +1,6 @@
 # pi-remote-exec
 
-[![CI](https://github.com/shennian-playground/pi-remote-exec/actions/workflows/ci.yml/badge.svg)](https://github.com/shennian-playground/pi-remote-exec/actions/workflows/ci.yml)
+[![CI](https://github.com/chentianxiong123/pi-remote-exec/actions/workflows/ci.yml/badge.svg)](https://github.com/chentianxiong123/pi-remote-exec/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 > **大脑在本地，手脚在远端。** 让 pi 的内置工具真实地跑在另一台机器上，而 agent 全程无感。
@@ -127,13 +127,13 @@ pi execute ──> resolveSpawnContext(ctx.cwd) ──> ops.exec(command, cwd, {
 **推荐：直接从 git tag 安装（pi 原生包管理）**
 
 ```bash
-pi install git:github.com/shennian-playground/pi-remote-exec@v1.0.0
+pi install git:github.com/chentianxiong123/pi-remote-exec@v1.0.0
 # 之后可用 pi 包管理开关： pi config / pi list / pi update
 ```
 
 **从 Release tarball 安装**
 
-到 [Releases](https://github.com/shennian-playground/pi-remote-exec/releases) 下载 `pi-remote-exec-1.0.0.tgz`：
+到 [Releases](https://github.com/chentianxiong123/pi-remote-exec/releases) 下载 `pi-remote-exec-1.0.0.tgz`：
 
 ```bash
 pi install ./pi-remote-exec-1.0.0.tgz
